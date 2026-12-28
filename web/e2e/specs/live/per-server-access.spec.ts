@@ -185,7 +185,12 @@ test.describe("per-server access on a live panel", () => {
       await otherTab.waitForURL(url => url.pathname === "/");
       await page.bringToFront();
       await page.waitForURL(url => url.pathname === "/", { timeout: 30_000 });
-      await expect(page.getByText(next.username, { exact: true }).first()).toBeVisible();
+      const userMenu = page.getByRole("button", { name: /user menu/i });
+      await userMenu.click();
+      const accountName = page.getByText(next.username, { exact: true }).first();
+      await expect(accountName).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(accountName).toBeHidden();
       await expect(input).toHaveCount(0);
       await expect(page.getByText(staging.name, { exact: true })).toHaveCount(0);
       const hidden = await context.request.get(location(staging.name), { headers: { Accept: "application/json" } });
