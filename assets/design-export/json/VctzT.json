@@ -4,7 +4,7 @@
   "name": "Screen/Server Detail — Settings · Version",
   "type": "FRAME",
   "x": 1640,
-  "y": 47937,
+  "y": 49504,
   "width": 1440,
   "height": 900,
   "fills": [{"type": "SOLID", "color": "#121114"}],
@@ -449,19 +449,6 @@
                                   "variables": {"fontFamily": "typography/font-sans", "fills/0/color": "muted"}
                                 }
                               ]
-                            },
-                            {
-                              "id": "1:7183",
-                              "name": "Caption",
-                              "type": "TEXT",
-                              "x": 24,
-                              "y": 197,
-                              "width": 573,
-                              "height": 16,
-                              "fills": [{"type": "SOLID", "color": "#9E98A6"}],
-                              "text": "Downgrading across game versions may be unsupported by the game's world data — take a backup first.",
-                              "font": ["Geist", 400, 12],
-                              "variables": {"fontFamily": "typography/font-sans", "fills/0/color": "muted"}
                             }
                           ]
                         },

@@ -4,7 +4,7 @@
   "name": "Screen/Servers (Light)",
   "type": "FRAME",
   "x": 1640,
-  "y": 22342,
+  "y": 23909,
   "width": 1440,
   "height": 1010,
   "fills": [{"type": "SOLID", "color": "#FFFFFF"}],
@@ -294,7 +294,7 @@
               "name": "Servers Table",
               "type": "FRAME",
               "x": 24,
-              "y": 345,
+              "y": 329,
               "width": 1132,
               "height": 618,
               "fills": [{"type": "SOLID", "color": "#FFF7FB"}],
@@ -908,7 +908,7 @@
                           "width": 126,
                           "height": 18,
                           "fills": [{"type": "SOLID", "color": "#6E5262"}],
-                          "text": "kubelab-control",
+                          "text": "cluster-control",
                           "font": ["JetBrains Mono", 400, 14],
                           "variables": {"fills/0/color": "muted"}
                         }
@@ -1457,7 +1457,7 @@
                           "width": 135,
                           "height": 18,
                           "fills": [{"type": "SOLID", "color": "#6E5262"}],
-                          "text": "kubelab-worker-2",
+                          "text": "cluster-worker-2",
                           "font": ["JetBrains Mono", 400, 14],
                           "variables": {"fills/0/color": "muted"}
                         }
@@ -3104,7 +3104,7 @@
                           "width": 126,
                           "height": 18,
                           "fills": [{"type": "SOLID", "color": "#6E5262"}],
-                          "text": "kubelab-control",
+                          "text": "cluster-control",
                           "font": ["JetBrains Mono", 400, 14],
                           "variables": {"fills/0/color": "muted"}
                         }

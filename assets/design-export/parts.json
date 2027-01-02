@@ -13,7 +13,7 @@
     "name": "Gameplane/Role Editor Modal",
     "width": 672,
     "height": 656,
-    "hash": "3f4332c01f37321fdffab99c3c64f0b3dc044c6d95754d0d0ba09bef606d3976"
+    "hash": "fa6af17b1ce81009551bece833aecb6c7267651b3f4b84d5fedca84405166818"
   },
   {
     "file": "DMnEi",
@@ -21,7 +21,7 @@
     "name": "Gameplane/Dialog/Add Module Source",
     "width": 480,
     "height": 885,
-    "hash": "7ed4eef7b5c904c3219bfa7a0162cea09c3954664b2887b7093216a1b4afeed3"
+    "hash": "ce32a90fe2f599792887a6540533b394e4cc0a5f4688819a6d5b322f3a247638"
   },
   {
     "file": "E9EEv0",
@@ -29,7 +29,7 @@
     "name": "Gameplane/Dialog/Restore Backup",
     "width": 480,
     "height": 389,
-    "hash": "32f7546cb67870ddac76362a2148faf4c423e2560066a39140acc963424e7afe"
+    "hash": "380e375bc188e4e25b5b01f6cb8d35181631735eafa73c099140b734d7e42bc5"
   },
   {
     "file": "Kp48V",
@@ -45,7 +45,7 @@
     "name": "Gameplane/Dialog/Reset Password",
     "width": 480,
     "height": 215,
-    "hash": "aa66755ef489c2268e23462d64dde987e5f2c847dbdaeccf34b0d16e9fb5fa16"
+    "hash": "ce6a11cb167ba7f47b2bf7aa2318aa94e6a26a0a2e31ae4c62e18634aa6c829f"
   },
   {
     "file": "NLDDv",
@@ -53,7 +53,7 @@
     "name": "Gameplane/Dialog/Invite User",
     "width": 480,
     "height": 566,
-    "hash": "bfb43f7ef453ce1bb7991ac60a158fcf9a539318ac1cc6b49de1908215a5e0e6"
+    "hash": "b33aa6fbadf16983d4697ad9d3eb052a834b9822ca1ccf675e5476aeba15600f"
   },
   {
     "file": "R65Xyx",
@@ -85,7 +85,7 @@
     "name": "Gameplane/Dialog/Share Link Created",
     "width": 480,
     "height": 380,
-    "hash": "40069df4ca24dfff8fb1d566321d4e6e2bdfa26c2dd455db7c010da87fb0f707"
+    "hash": "6ff3c6f336c12045cc351c8de72c9648a5d499bb608e4ea4fa4262e183383b0d"
   },
   {
     "file": "XL5ZU",
@@ -101,7 +101,7 @@
     "name": "Gameplane/Dialog/Create Share Link",
     "width": 480,
     "height": 302,
-    "hash": "a2e33418f4f7fd2627ad8727e35a67f1772bbe77469eb1d69a855b50f405a6db"
+    "hash": "507bee2f60e2c7f91ab57b17003e4844f86c4f503a8ba7107dfb238c084e63d4"
   },
   {
     "file": "bHJy6",
@@ -125,7 +125,7 @@
     "name": "Gameplane/Dialog/Edit User",
     "width": 480,
     "height": 438,
-    "hash": "437e080c13e19b758879c1be1c1953fdd7635290098ae3896324d70ff8a0bace"
+    "hash": "26d1e67f9138a8db4937c5ac8fd008fa728e7ce29b443d4e01beb8c517948bc8"
   },
   {
     "file": "uw0dB",

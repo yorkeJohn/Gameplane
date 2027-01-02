@@ -462,7 +462,9 @@ The operator pulls the artifact, parses `module.yaml` + `template.yaml`,
 and creates a `GameTemplate` owned by this `Module`. Deleting the
 `Module` deletes the `GameTemplate`. The operator refuses to delete the
 module while any `GameServer` references the template; the UI surfaces
-this as a clear "still in use by N servers" message.
+this as a clear "still in use by N servers" message. Kubernetes also refuses
+to delete a `GameTemplate` itself while a `GameServer` uses it, whether the
+request comes from the dashboard, `kubectl` or a GitOps tool.
 
 If a `Module` fails to upgrade (pull error, bad signature, incompatible
 operator), the previously-installed `GameTemplate` keeps running unchanged;
@@ -740,6 +742,9 @@ Semantics:
 - **Each (version + loader) combination gets its own mod volume** —
   switching entries mounts that combo's PVC and leaves the others intact,
   so a Paper plugin set survives a detour through Fabric. See §Mods.
+- Set `gameVersion` on every entry you can. Before a server saves a version
+  change, the dashboard compares `gameVersion` and `loader`, and warns when the
+  new version is older, the loader changes or the order is unknown.
 - At most 64 entries; `loader` must match a key of
   `capabilities.mods.loaders` (or be absent/`vanilla`-style for entries
   with no mod manager). Use the registry's loader token verbatim (e.g.
@@ -928,6 +933,8 @@ writing or revising a module:
   `envName` changes the exported variable, not this Secret key.
   Admission rejects invalid keys. The reconciler also checks keys from
   previously admitted template revisions before creating resources.
+  The field that sets `rcon.passwordEnv` is an exception: changing it always
+  rolls the Pod, so the game and the agent keep the same password.
   A rendered file may interpolate the same field. The config init
   container copies that file at the next Pod start. A container restart within
   the same Pod refreshes its environment and keeps its existing files.
@@ -1409,6 +1416,13 @@ tab's "Container output" source covers those.
 
 ### Security context
 
+A template that sets no user runs as its image's own default user. That is often
+root, so set a user whenever the image works with one: the game then runs under
+the Restricted profile. Set a positive `fsGroup` with it: a template that sets a
+user without one is refused on a default install. An install with `podSecurity.enforceRestricted=true`
+refuses templates without a positive `runAsUser` and `fsGroup`; see
+[pod security](security.md#pod-security).
+
 Some game images refuse to run as root or require a specific uid. Use
 `spec.security` in the template to set the module default for the pod and
 container security context:
@@ -1548,8 +1562,8 @@ template today.
 
 ### DNS SRV records (`spec.srv`)
 
-When the cluster runs with DNS publishing enabled (the operator's
-`--dns-enabled` flag) and a server has a DNS hostname, Gameplane publishes
+When the cluster has the DNS add-on (`gameplane-dns`) and a server has a DNS
+hostname, Gameplane publishes
 `_service._protocol.<hostname>` SRV records for that server. A client that
 looks up the record connects to the hostname without the player typing the
 port. Declare the records a template needs under `spec.srv`:
@@ -2189,12 +2203,11 @@ registry:
   credentials. Browsing still works (titles, thumbnails, subscriber
   counts via the Steam Web API), but `Versions` never returns an
   installable file, so the Mods tab shows "No compatible files." for it.
-  Declaring `modpacks` with a `refEnv` makes the Modpacks tab list Workshop
-  Collections, but a collection can't be installed from there today: the
-  install needs a pack version, and Steam returns none. To let users load a
-  collection, expose the game image's collection variable as a
-  `configSchema` field where they enter the id, as the cs2 module does with
-  `CS2_HOST_WORKSHOP_COLLECTION`.
+  Workshop Collections are the exception: declare `modpacks` with a `refEnv`
+  that names the game image's collection variable, and the Modpacks tab
+  installs a collection by writing its id there. Each collection has one
+  version, `latest`, because Steam keeps no older ones, so leave out
+  `versionEnv`. The cs2 module does this with `CS2_HOST_WORKSHOP_COLLECTION`.
 - **`nexus` is browse-only too, and deliberately stays that way**: Nexus's
   real download links are minted per-caller (this API pod) and are
   premium-account-gated, but the *agent* pod in the game namespace is

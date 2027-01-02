@@ -63,8 +63,8 @@ The operator runs one reconciler per CRD:
 | `NetworkCapture` | a capture-sidecar ephemeral container and its PCAPNG output |
 | `BackupExport` | export worker Pod and ClusterIP Service that stream a restic `Backup` out as a `.tar.gz` or `.zip` archive (spec 041) |
 
-The optional DNS layer (`dns.enabled`; see [dns.md](dns.md)) adds two more CRDs
-and three kinds of component. The operator builds a `DNSRecordSet` for each
+The main chart also ships two DNS CRDs, and the optional add-on chart
+`gameplane-dns` (see [dns.md](dns.md)) adds three kinds of component. The operator builds a `DNSRecordSet` for each
 GameServer that has a hostname, but it does not reconcile `DNSZone` or
 `DNSRecordSet`. The DNS hub does.
 
@@ -202,7 +202,7 @@ the object alone, whether idle time is accruing:
 ```mermaid
 flowchart TD
   hb["Agent heartbeat"] --> fresh{"Heartbeat fresh and<br/>phase Running?"}
-  fresh -- no --> freeze["Idle clock frozen<br/>(reason on status.idle)"]
+  fresh -- no --> freeze["Idle clock cleared<br/>(reason on status.idle)"]
   fresh -- yes --> zero{"playersOnline == 0?"}
   zero -- "unknown" --> freeze
   zero -- "more than 0" --> reset["Clear status.idle.emptySince"]
@@ -224,7 +224,7 @@ flowchart TD
 > the idle policy.
 >
 > **Unknown is not zero.** A stale heartbeat or an absent `playersOnline` both
-> freeze the idle clock rather than counting as empty — a dead agent must never
+> clear the idle clock rather than counting as empty — a dead agent must never
 > look like an empty server, and a game with no player-count protocol must never
 > sleep. Both cases record the reason on `status.idle` so the dashboard can say
 > why a server will never sleep.
@@ -613,7 +613,7 @@ flowchart LR
 The built-in primary panel administrator covers current and future registrations,
 including in standalone mode. Registering a cluster creates no additional user
 assignments. The central API stores panel roles, cluster and namespace grants
-and direct server memberships in its database. Use the cluster's **Access** tab
+and direct server memberships in its database. Use the cluster's **Roles & Permissions** tab
 to grant workload access. The registered kubeconfig separately needs Kubernetes
 RBAC on the target. See [registration and permissions](install.md#rbac-and-permissions).
 
@@ -676,15 +676,15 @@ flowchart LR
   UDP-only games (Valheim, Factorio, etc.) have no connection to hold, so the
   sentinel uses a generic packets-in-window heuristic instead. See `gameproto/`.
 - **API → audit-syslog-bridge**: HTTP-JSON webhook; the bridge forwards plaintext or TLS syslog to the collector
-  for the audit trail, enabled via `api.audit.webhook.syslogBridge.enabled`.
+  for the audit trail, while the add-on chart `gameplane-audit-syslog-bridge` is installed.
 - **API → telemetry-receiver**: the daily usage report, in a basic tier
   (version, server and template counts) and an extended tier (adds a random
   install ID, environment, game and feature categories, and an Ed25519
   signature). New installs send both by default after a first-login notice;
   each tier has its own admin toggle, and `api.telemetry.enabled=false`
   disables sending entirely. An empty `api.telemetry.endpoint` means the
-  project's default receiver (`telemetry.gameplane.net`); the bundled receiver
-  (`api.telemetry.receiver.enabled`) and any other URL replace it. The
+  project's default receiver (`telemetry.gameplane.net`); the receiver
+  add-on (`gameplane-telemetry-receiver`) and any other URL replace it. The
   receiver keeps daily aggregates in SQLite, serves a token-protected
   dashboard on a separate port, and can expose a public four-count summary.
   See [install.md](install.md#telemetry) and
@@ -697,11 +697,17 @@ flowchart LR
   [capture permissions](network-capture.md#permissions) for metadata,
   changes and file access. See the [capture sidecar](https://github.com/GameplanePanel/capture-sidecar).
 - **sftp [optional]**: an SFTP endpoint for game server files (submodule
-  `GameplanePanel/sftp`, the `sftp/` folder; spec 040), enabled by `sftp.enabled`.
+  `GameplanePanel/sftp`, the `sftp/` folder; spec 040), installed with the add-on chart
+  `gameplane-sftp`.
   It holds no game volumes and no credential store: each login and file
   operation is decided by the API as the signed-in user, and each cluster
   endpoint authenticates to the API with its own service token. See
   [sftp.md](sftp.md) and [security.md](security.md#sftp-endpoint-spec-040-optional).
+- **addon-installer [optional]**: a program of the operator module with its own
+  image, which holds Helm and the add-on charts. With `addonInstaller.enabled`
+  it installs and upgrades add-ons the main admin asks for in the dashboard
+  ([addons.md](addons.md)). The upgrade from before the add-ons runs the same
+  program once, as a Job, to install those of the features in use.
 - **mcp-server [optional]**: a standalone, strictly read-only MCP server
   (submodule `GameplanePanel/mcp`) over stdio, with no network port. Its tool
   handlers only ever hold a `reader.Reader` (`mcp-server/internal/reader`),
@@ -712,7 +718,7 @@ flowchart LR
   holds no Kubernetes permissions: it reads through the Gameplane API as the
   owner of an MCP token, and the API accepts only `GET` and `HEAD` on an
   allow-list of routes from such a token and applies that user's roles. In
-  **break-glass mode** (what the chart deploys with `mcpServer.enabled`,
+  **break-glass mode** (what the add-on chart `gameplane-mcp-server` deploys,
   reached with `kubectl exec`) it talks directly to the Kubernetes API, and the
   backstop is RBAC: `get`/`list`/`watch` only (plus `get` on `pods/log`), as
   Roles in the release namespace and each managed game namespace and a

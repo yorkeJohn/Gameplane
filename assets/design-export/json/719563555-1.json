@@ -3,7 +3,7 @@
   "name": "Screen/Servers — Row action hover",
   "type": "FRAME",
   "x": 7265,
-  "y": 22342,
+  "y": 23909,
   "width": 1440,
   "height": 900,
   "fills": [{"type": "SOLID", "color": "#121114"}],
@@ -848,7 +848,7 @@
                           },
                           "layoutAlignSelf": "STRETCH",
                           "variables": {"strokes/0/color": "separator/separator"},
-                          "texts": ["kubelab-control"]
+                          "texts": ["cluster-control"]
                         },
                         {
                           "name": "Table Cell",
@@ -1283,7 +1283,7 @@
                           },
                           "layoutAlignSelf": "STRETCH",
                           "variables": {"strokes/0/color": "separator/separator"},
-                          "texts": ["kubelab-worker-2"]
+                          "texts": ["cluster-worker-2"]
                         },
                         {
                           "name": "Table Cell",

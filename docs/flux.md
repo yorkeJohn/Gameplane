@@ -106,7 +106,7 @@ Preserve the installed database driver, storage, connection Secret and key,
 TLS settings and any bundled PostgreSQL version in the workload HelmRelease.
 The empty `values: {}` example above is for a new installation.
 
-For the first upgrade to per-server access, including from v0.6.2 and v0.6.4,
+For the first upgrade to per-server access, including from v0.6.2 to v0.6.5,
 follow the [fenced cutover](upgrades/per-server-access.md). Use two separately
 reviewed workload revisions. Suspend automatic reconciliation before changing
 versions and prevent automatic rollback across the access boundary.
@@ -130,6 +130,30 @@ Never roll back a panel binary across the access boundary. Use the
 [fenced recovery procedure](upgrades/per-server-access.md#restore-under-a-fence).
 
 Roll the operator back only together with its CRDs. From 0.5.0 an older operator cannot update scheduled Backups under the newer Backup CRD, and its retention selects Backups by schedule label alone. Read [Scheduled backup retention and provenance](operator-operations.md#scheduled-backup-retention-and-provenance) before such a rollback.
+
+## Add-ons
+
+Each [add-on](addons.md) is one `OCIRepository` and one `HelmRelease` in the namespace of the `gameplane` release. `releaseName` must be the chart name, and `dependsOn` gives the order:
+
+```yaml
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: gameplane-sftp
+  namespace: gameplane-system
+spec:
+  interval: 1h
+  releaseName: gameplane-sftp
+  dependsOn:
+    - name: gameplane
+  chartRef:
+    kind: OCIRepository
+    name: gameplane-sftp
+  values:
+    publicAddress: sftp.example.com
+```
+
+Moving from a release where the feature was a setting of the main chart: [upgrade guide](upgrades/split-charts.md#flux).
 
 ## Protecting game data from pruning
 

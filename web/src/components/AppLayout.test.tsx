@@ -680,7 +680,7 @@ describe("AppLayout", () => {
       document.head.append(overlay);
       await userEvent.click(screen.getByRole("menuitem", { name: /sign out/i }));
       await waitFor(() => {
-        expect(window.location.assign).toHaveBeenCalledWith("/login");
+        expect(window.location.assign).toHaveBeenCalledWith("/login?signed-out");
       });
       expect(overlayAtLogout).toBeNull();
       expect(document.documentElement.dataset.customCss).toBe("off");

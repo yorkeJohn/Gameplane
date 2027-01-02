@@ -2,6 +2,13 @@
 
 This breaking 0.x cutover retires GameServer collaborator annotations and supplemental cluster and namespace role bindings across the installation. A registration can be offline throughout the window. Its old grants still expire. Ownership, the account's primary panel role, manual role overrides and their logical primary binding survive. The built-in primary panel administrator gains coverage across current and future registrations. A retained write can become unusable when its corresponding view is missing. Review template authors separately. Creating templates and changing workload configuration now require the additional whole-cluster `templates:admin` permission. Existing `templates:write` grants do not include it.
 
+## Releases older than v0.2.0-beta.7
+
+Upgrade to v0.6.5 first, sign in once, then follow this guide from there. <!-- doc-versions: historical -->
+Databases from v0.2.0-beta.3 to v0.2.0-beta.5 have no cluster on their role bindings and no hashed audit events. <!-- doc-versions: historical -->
+The access reset needs both and refuses the administrator's correct password with `valid local primary administrator credential required`.
+v0.6.5 adds them when it starts, with a normal `helm upgrade`. Sign in there so that the audit log has a hashed event. Servers, volumes and accounts stay. <!-- doc-versions: historical -->
+
 ## Before the window
 
 **Keep the old API serving until the maintenance window.** The new API refuses to start on an installation that still needs activation. A live Helm upgrade from a pre-cutover release requires `--set api.accessMaintenance=true`.
@@ -17,7 +24,7 @@ Update game agents, capture sidecars and remote gateways before reopening the pa
 - Live-only log and console readers need the dedicated `/logs/live` stream. A reader without history starts at the end and cannot replay old output after rotation. Verify that Logs and Console clear replayed setup output when a Block removes setup access. A reader who retains `logs.history` can still page through game output.
 - Named RCON actions require `POST /scoped/actions/run` through the agent and any remote gateway. Check that the game pod has loaded the current command and parameter definitions. The API does not retry a mismatch on the legacy route.
 - Check [installed game actions](../module-authoring.md#actions) as a primary panel admin, a non-admin with `server.view`, `console.send` and `logs.live`, and a player with one delegated action. Verify that the first two can run valid shortcuts on an interactive console, the player sees only the granted button and a Block on that action stops all three. Check the [exceptions](../module-authoring.md#quick-action-exceptions) for games without an interactive console.
-- Verify a [game status readout](../../api/specs.md#game-status-and-player-lists-spec-039) on each cluster. The agent and gateway need `GET /scoped/status/v1` on the UID-bound route. A missing route or a different metric definition makes the readout unavailable. Check the effective template and roll out the matching game pod before retrying. The dashboard and MCP keep using `GET /servers/{name}/status`. The panel never falls back to the agent’s unfiltered `/status` route.
+- Verify a [game status readout](../../api/specs.md#game-status-and-player-lists-spec-039) on each cluster. The agent and gateway need `GET /scoped/status/v1` on the UID-bound route. A missing route or a different metric definition makes the readout unavailable. Check the effective template and roll out the matching game pod before retrying. The operator adds the missing template origin to servers created before 0.7.0, which their quick actions and metrics need. It does not restart them. A server that still runs an older template revision gets it with its next template update. The dashboard and MCP keep using `GET /servers/{name}/status`. The panel never falls back to the agent’s unfiltered `/status` route.
 - Review [status commands](../module-authoring.md#status) before enabling monitoring. Move writes to named actions and remove raw roster and settings queries. For a count readout, check both the specific metric and `players.count` in the effective access preview. Review any changed permission meaning before approving it again.
 - Verify that Kick and Ban use an uncached roster from `/scoped/players` on the **Players** tab and when delegated individually. Full console shortcuts use the game's native target. Check the current player ID or connection number before acting.
 - [Content listing, installation, upload and removal](../../agent/specs.md#scoped-mod-installs) require the agent's `/scoped/content/v1/mods` routes. The API and gateway do not retry against legacy paths.
@@ -26,7 +33,7 @@ Update game agents, capture sidecars and remote gateways before reopening the pa
 
 New, cloned and CSI-restored servers start with capture off. Enable it on the target through its dedicated controls. Change a generated `<name>-auto` backup schedule in **Server Settings**. Direct edits and deletion through the schedules API are refused.
 
-The earlier `v0.7.0-beta.1` tag contains CS2 1.1.0. CS2 1.2.0 updates the game image. Once CS2 1.3.0 is published, review its proposed Match referee role and the match permissions for Administrator and Power User. [CS2 declarations in module #90](https://github.com/GameplanePanel/module/pull/90)
+The earlier `v0.7.0-beta.1` tag contains CS2 1.1.0. CS2 1.2.0 updates the game image. v0.7.0 publishes CS2 1.3.1. Review its proposed Match referee role and the match permissions for Administrator and Power User. [CS2 declarations in module #90](https://github.com/GameplanePanel/module/pull/90)
 
 ### Check clients and permissions
 
@@ -132,7 +139,7 @@ dump and checkpoint after activation.
 
    A dry run can inspect an empty audit table. Activation on either database requires a positive event ID and its 64-character SHA-256 hash. For an installation created before audit chaining, check the newest event and the `audit.head` entry in `config`. If only older unhashed events remain, or the log is new or fully pruned, first verify the existing audit chain on the trusted installation. Before fencing, sign in through the chain-aware panel with a local account or perform another audited action. Confirm that the latest event matches `lastID` and `hash` in `audit.head`. If evidence disagrees, investigate before proceeding. Never edit audit rows to supply missing evidence.
 
-5. An early inventory is optional and advisory. The `gameplane-api` service account shipped in v0.6.2 and v0.6.4 lacks named `get` on Namespaces. The new CLI needs it on `kube-system` for the local cluster identity and on each managed game namespace for its UID. Missing reads can produce `unknown: true` with no listed servers even on a healthy cluster. Check the live permissions and treat those scopes as unverified. The maintenance chart supplies the local reads before the authoritative inventory. Keep reports private.
+5. An early inventory is optional and advisory. The `gameplane-api` service account shipped in v0.6.2 to v0.6.5 lacks named `get` on Namespaces. The new CLI needs it on `kube-system` for the local cluster identity and on each managed game namespace for its UID. Missing reads can produce `unknown: true` with no listed servers even on a healthy cluster. Check the live permissions and treat those scopes as unverified. The maintenance chart supplies the local reads before the authoritative inventory. Keep reports private.
 
 ```sh
 umask 077
@@ -141,7 +148,7 @@ umask 077
 
 **Verify recovery after session expiry before taking the cutover backup.** The backup must contain an enabled local login provider, a working password for a built-in primary administrator, and that account's `local/*` primary binding. For an OIDC-only installation, use the **currently deployed release** to prepare a local recovery account before the fence. Its `bootstrap-admin` command supports `--enable-local-login`, `--username` and `--password-stdin`. Record the credential in the operator's protected recovery store. On an existing pre-reset database, the upgraded bootstrap command is fenced until activation. [Local administrator recovery](../security.md#lockout-guard-and-break-glass)
 
-For a Helm installation, this example runs the **deployed** command on the trusted installation. Set `ns` to the release namespace and choose an unused recovery name. Back up the sign-in settings first. In v0.6.2 and v0.6.4, enabling local login commits separately from creating the administrator. If creation fails, inspect the provider state before retrying.
+For a Helm installation, this example runs the **deployed** command on the trusted installation. Set `ns` to the release namespace and choose an unused recovery name. Back up the sign-in settings first. In v0.6.2 to v0.6.5, enabling local login commits separately from creating the administrator. If creation fails, inspect the provider state before retrying.
 
 ```sh
 kubectl -n "${ns:?set the release namespace}" exec -i deploy/gameplane-api -- \
@@ -237,12 +244,12 @@ For a replaced server, an existing Block can still hold a matching restriction f
 
 When automating a scope-role or binding change, confirm with the same account and the token from that preview within 15 minutes. A verified new server can join under the reviewed inheritance rule. A changed namespace or server identity, a change in the reviewed rights, or an expired token requires a fresh preview. Treat an unknown inventory count as unresolved. The role library reports stored direct assignments separately from the current workloads it could verify.
 
-**Check the [local SFTP Secret](../sftp.md#local-service-token) before the first restart.** An older API could discard a revocation after 30 days. The upgrade cannot recover a discarded record. Rotate any local token whose status you cannot verify and prevent rollback to older Secrets. For a Secret managed outside Helm, set `sftp.serviceTokenSecret` to its name, or `sftp.useExistingLocalServiceToken=true` to keep the default name. Verify a scoped login after the rollout.
+**Check the [local SFTP Secret](../sftp.md#local-service-token) before the first restart.** An older API could discard a revocation after 30 days. The upgrade cannot recover a discarded record. Rotate any local token whose status you cannot verify and prevent rollback to older Secrets. For a Secret managed outside Helm, set `serviceTokenSecret` of the `gameplane-sftp` add-on to its name, or `useExistingLocalServiceToken=true` to keep the default name. Verify a scoped login after the rollout.
 
 **Re-enroll each remote SFTP endpoint before reopening.** Only the local chart-seeded token is rebound automatically. Existing remote tokens and endpoint records lack a registration UID. Upgrading the daemon alone leaves those credentials unusable.
 
 1. Verify the current registration UID. In **Clusters**, open that cluster's SFTP drawer and select **Create service token**. Keep the one-time value private.
-2. Replace the `token` key in the remote cluster's `sftp.serviceTokenSecret` Secret. Roll out the UID-aware daemon with the updated Secret and verify its HTTPS connection to the central API.
+2. Replace the `token` key in the Secret that `serviceTokenSecret` of the remote cluster's `gameplane-sftp` add-on names. Roll out the UID-aware daemon with the updated Secret and verify its HTTPS connection to the central API.
 3. Save the endpoint address and independently verified SSH host key fingerprint again. Verify an SFTP login and the expected server list using a scoped account, then retire superseded credentials. Keep offline endpoints closed until they pass these checks. [Remote SFTP setup](../sftp.md#remote-clusters)
 
 Open ingress only after verifying the deployment is using the reset-aware API, authorization projections and UID-aware SFTP daemon. Retain an independently protected decision checkpoint and audit trail with each policy backup. Refresh the independent evidence after later assignments, revocations, ownership transfers, Blocks, role edits and template decisions.
