@@ -69,18 +69,18 @@ If you later turn off `api.jwt` or lose access to the proxy, [`bootstrap-admin -
 | `groupsClaim` | Top-level claim that the role rules match. Default `groups` |
 | `roleRules`, `defaultRole` | Which role each person gets. They work as they do for [OIDC](oidc.md#sso-group-role-rules) |
 
-The first five are required. The API does not start with a value that cannot work.
+The first five are required. The API checks their form when it starts and refuses, for example, a `jwksURL` that is not `https://`. It does not contact the proxy until the first sign-in, so a wrong but well-formed value only shows then.
 
 ## What to expect
 
 - **Accounts.** The first sign-in creates an account, identified by the token's issuer and subject. Gameplane never links accounts by email address, so someone who used a password before gets a second account. So does someone who used OIDC, unless the proxy's tokens have the same issuer and subject.
 - **Roles.** The rules run at each sign-in. A role you set by hand is kept.
 - **Signing out** ends both sessions, at Gameplane and at the proxy, because the proxy would otherwise sign the person straight back in. After a password or OIDC sign-in, it ends only the Gameplane session.
-- **Switching accounts at the proxy** also switches the account in Gameplane, unless you signed in there with a password or OIDC.
+- **Switching accounts at the proxy** also switches the account in Gameplane and ends the earlier session, unless you signed in there with a password or OIDC.
 - **Someone with no role** sees "Access denied" instead of the dashboard.
 - **A missing or invalid token** leads to the login page if there is no session yet. Requests that bypass the proxy have no token, so they need another sign-in method. The token is only needed to sign in: a session that has started stays valid without it until it expires.
-- **Service tokens** cannot sign in, because they do not name a person. Use an [MCP token](mcp-tokens.md) for automation.
+- **Service tokens** without a subject (`sub`), such as those of Cloudflare Access, cannot sign in. If your proxy gives a service identity a subject, it is treated like a person and gets a role if a rule or `defaultRole` allows one. Control which service identities the proxy lets through, and use `defaultRole: deny` with rules for the people you expect. Use an [MCP token](mcp-tokens.md) for automation.
 
 ## Troubleshooting
 
-If the login page still appears, look for `jwt sign-in` in the API log. It says which check failed, for example a different issuer or audience. If there is no such line, the token did not arrive: check `header`, and that the request went through the proxy.
+If the login page still appears, look in the API log for `jwt sign-in`, which says which check failed, for example a different issuer or audience, or `jwt claim parse`, which means a claim has an unexpected type. If there is neither, check `header`, and that the request went through the proxy.
