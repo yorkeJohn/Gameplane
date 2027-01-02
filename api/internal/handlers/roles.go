@@ -31,12 +31,14 @@ func MountRolesWithHelm(r chi.Router, store *db.Store, helmPolicy *auth.Provider
 	if len(workloads) > 0 {
 		clusters = workloads[0]
 	}
-	MountAuditedRoles(r, store, helmPolicy, clusters, audit.New(store))
+	MountAuditedRoles(r, store, helmPolicy, nil, clusters, audit.New(store))
 }
 
 // MountAuditedRoles connects role definition changes to the configured audit sinks.
-func MountAuditedRoles(r chi.Router, store *db.Store, helmPolicy *auth.ProviderPolicy, clusters scope.ClusterLister, auditor *audit.Auditor) {
-	h := &roleHandler{db: store, helmPolicy: helmPolicy, clusters: clusters, auditor: auditor}
+// jwtPolicy is the policy of JWT authentication, nil when it is off. Roles it
+// names are protected like those of helmPolicy.
+func MountAuditedRoles(r chi.Router, store *db.Store, helmPolicy, jwtPolicy *auth.ProviderPolicy, clusters scope.ClusterLister, auditor *audit.Auditor) {
+	h := &roleHandler{db: store, helmPolicy: helmPolicy, jwtPolicy: jwtPolicy, clusters: clusters, auditor: auditor}
 	r.Route("/roles", func(r chi.Router) {
 		r.Get("/", h.list)
 		// Register the literal path before the {name} param so it isn't
@@ -54,6 +56,7 @@ type roleHandler struct {
 	auditor    *audit.Auditor
 	db         *db.Store
 	helmPolicy *auth.ProviderPolicy
+	jwtPolicy  *auth.ProviderPolicy
 	clusters   scope.ClusterLister
 }
 

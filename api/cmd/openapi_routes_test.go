@@ -130,7 +130,7 @@ func mountOpenAPIRoutes(r chi.Router) {
 		handlers.MountThemes(p, store, nil)
 		handlers.MountInstalledThemes(p, store, nil)
 		handlers.MountSFTPServers(p, fileAccess)
-		handlers.MountAuditedRoles(p, store, nil, reg, auditor)
+		handlers.MountAuditedRoles(p, store, nil, nil, reg, auditor)
 		handlers.MountServerRoles(p, store, auditor)
 		handlers.MountServerMembers(p, store, auditor)
 		handlers.MountMemberOptions(p, store)

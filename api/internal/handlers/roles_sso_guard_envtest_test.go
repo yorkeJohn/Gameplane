@@ -3,6 +3,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/GameplanePanel/gameplane/api/internal/audit"
 	"github.com/GameplanePanel/gameplane/api/internal/auth"
 	"github.com/GameplanePanel/gameplane/api/internal/db"
 )
@@ -108,6 +110,45 @@ func TestRolesSSOGuard_HelmPolicyDefaultRoleBlocksDelete(t *testing.T) {
 	srv, store := newRolesServerHelm(t, &auth.ProviderPolicy{DefaultRole: "sso-guard-helm-def"})
 	seedRole(t, store, "sso-guard-helm-def", "servers:read")
 	expectBlocked(t, srv, store, "sso-guard-helm-def", auth.HelmProviderName)
+}
+
+func TestRolesSSOGuard_JWTPolicyBlocksDelete(t *testing.T) {
+	store := newTestStore(t)
+	r := chi.NewRouter()
+	roleTestAdmin(t, r, store)
+	MountAuditedRoles(r, store, nil, &auth.ProviderPolicy{
+		Rules: []auth.RoleRule{{Group: "g", Role: "sso-guard-jwt-rule"}}, DefaultRole: "sso-guard-jwt-def",
+	}, nil, audit.New(store))
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+	for _, role := range []string{"sso-guard-jwt-rule", "sso-guard-jwt-def"} {
+		seedRole(t, store, role, "servers:read")
+		expectBlocked(t, srv, store, role, auth.JWTProviderName)
+	}
+}
+
+// Someone who may create roles must not fill in one that a JWT rule names:
+// the next sign-in would hand it out.
+func TestRolesSSOGuard_JWTPolicyBlocksCreate(t *testing.T) {
+	store := newTestStore(t)
+	h := &roleHandler{db: store, jwtPolicy: &auth.ProviderPolicy{
+		Rules: []auth.RoleRule{{Group: "g", Role: "sso-guard-jwt-new"}}, DefaultRole: "sso-guard-jwt-new-def",
+	}}
+	author := &auth.User{ID: 1, Username: "author", Role: "role-author"}
+	for _, tc := range []struct {
+		name  string
+		actor *auth.User
+		want  error
+	}{
+		{"sso-guard-jwt-new", author, errScopeDenied},
+		{"sso-guard-jwt-new-def", author, errScopeDenied},
+		{"sso-guard-jwt-free", author, nil},
+		{"sso-guard-jwt-new", pgPrimaryAdmin(), nil},
+	} {
+		if err := h.checkNewPanelRole(t.Context(), store.DB, tc.actor, tc.name); !errors.Is(err, tc.want) {
+			t.Errorf("%s creates %s: err = %v, want %v", tc.actor.Username, tc.name, err, tc.want)
+		}
+	}
 }
 
 func TestRolesSSOGuard_UnreferencedRoleStillDeletes(t *testing.T) {

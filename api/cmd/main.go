@@ -267,7 +267,9 @@ func main() {
 		logger.Error("oidc disabled", "err", err)
 	}
 	var jwtAuth *auth.JWT
+	var jwtPolicy *auth.ProviderPolicy
 	if jwtConfig != nil {
+		jwtPolicy = jwtConfig.Policy
 		jwtAuth, err = auth.NewJWT(ctx, *jwtConfig)
 		if err != nil {
 			logger.Error("initialize JWT authentication", "err", err)
@@ -599,7 +601,7 @@ func main() {
 		handlers.MountThemes(p, store, themeSvc)
 		handlers.MountInstalledThemes(p, store, themeSvc)
 		handlers.MountSFTPServers(p, fileAccess)
-		handlers.MountAuditedRoles(p, store, helmPolicy, reg, auditor)
+		handlers.MountAuditedRoles(p, store, helmPolicy, jwtPolicy, reg, auditor)
 		handlers.MountServerRoles(p, store, auditor)
 		handlers.MountServerMembers(p, store, auditor)
 		handlers.MountMemberOptions(p, store)

@@ -116,5 +116,8 @@ func (h *roleHandler) ssoRoleReferences(ctx context.Context, q db.Reader) (map[s
 	if hp := h.helmPolicy; hp != nil {
 		add(auth.HelmProviderName, hp.DefaultRole, hp.Rules)
 	}
+	if jp := h.jwtPolicy; jp != nil {
+		add(auth.JWTProviderName, jp.DefaultRole, jp.Rules)
+	}
 	return out, nil
 }
