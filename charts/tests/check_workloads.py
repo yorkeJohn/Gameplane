@@ -6,6 +6,7 @@ import tempfile
 
 import yaml
 
+from check_addon_lib import base as addon_values, built as built_addon, render as render_addon
 from check_gateway import CHART, one, render, settings
 
 
@@ -43,8 +44,30 @@ def check_operator_migration():
         assert not any(obj["kind"] == "Job" for obj in render(values, upgrade=True, release=release, chart=chart))
 
 
+def check_oidc_auto_redirect():
+    """api.oidc.autoRedirect=false must reach the API; a missing key keeps the API default (on)."""
+    def flags(oidc, upgrade=False):
+        api = one(render({"api": {"oidc": oidc}}, upgrade=upgrade), "Deployment", "gameplane-api")
+        args = api["spec"]["template"]["spec"]["containers"][0]["args"]
+        return [arg for arg in args if arg.startswith("--oidc-auto-redirect")]
+
+    helm_provider = {"enabled": True, "issuer": "https://idp.example", "clientID": "gameplane",
+                     "redirectURL": "https://gameplane.example/auth/oidc/callback"}
+    # The setting also covers dashboard-managed providers, so it must not
+    # depend on api.oidc.enabled.
+    for oidc in ({}, helm_provider):
+        assert flags(oidc) == []
+        assert flags({**oidc, "autoRedirect": True}) == []
+        assert flags({**oidc, "autoRedirect": False}) == ["--oidc-auto-redirect=false"]
+        assert flags({**oidc, "autoRedirect": "false"}) == ["--oidc-auto-redirect=false"]
+        # null drops the key, as after `helm upgrade --reuse-values` from a
+        # release that did not have it.
+        assert flags({**oidc, "autoRedirect": None}, upgrade=True) == []
+
+
 def main():
     check_operator_migration()
+    check_oidc_auto_redirect()
     defaults = render()
     assert one(defaults, "Deployment", "gameplane-operator")["spec"]["strategy"]["type"] == "RollingUpdate"
     assert not any(obj["kind"] == "PodDisruptionBudget" for obj in defaults)
@@ -61,19 +84,29 @@ def main():
     gateway = dict(settings(), **component)
     values = {
         "operator": dict(component, replicas=2, tunnelResources={"requests": {}, "limits": {}}, agentResources={"requests": {"cpu": "80m"}}),
-        "api": dict(component, audit={"webhook": {"syslogBridge": dict(component, enabled=True, syslog={"addr": "logs:514"})}}, telemetry={"receiver": dict(component, enabled=True)}),
-        "web": component, "mcpServer": dict(component, enabled=True), "gateway": gateway,
+        "api": component,
+        "web": component, "gateway": gateway,
         "crds": {"autoApply": placement},
     }
     production = render(values, upgrade=True)
-    for name in ["operator", "api", "web", "mcp-server", "gateway", "audit-syslog-bridge", "telemetry-receiver"]:
-        deployment = one(production, "Deployment", "gameplane-" + name)
+
+    def placed(objects, name):
+        deployment = one(objects, "Deployment", "gameplane-" + name)
         spec = deployment["spec"]["template"]["spec"]
         for key, expected in placement.items():
             assert spec[key] == expected, (name, key)
-        pdb = one(production, "PodDisruptionBudget", "gameplane-" + name)["spec"]
+        pdb = one(objects, "PodDisruptionBudget", "gameplane-" + name)["spec"]
         assert pdb["maxUnavailable"] == 1 and "minAvailable" not in pdb
         assert pdb["selector"]["matchLabels"].items() <= deployment["spec"]["template"]["metadata"]["labels"].items()
+
+    for name in ["operator", "api", "web", "gateway"]:
+        placed(production, name)
+    # Optional components are add-on charts (spec 058): same settings, at their top level.
+    for name, extra in (("telemetry-receiver", {}), ("mcp-server", {}),
+                        ("audit-syslog-bridge", {"syslog": {"addr": "logs:514"}, "authSecretRef": {"name": "audit-token"}})):
+        release = "gameplane-" + name
+        with built_addon(release) as chart:
+            placed(render_addon(chart, addon_values(**component, **extra), release=release), name)
     hook = one(production, "Job", "gameplane-crd-apply")["spec"]["template"]["spec"]
     for key, expected in placement.items():
         assert hook[key] == expected

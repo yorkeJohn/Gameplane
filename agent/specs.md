@@ -1,6 +1,6 @@
 # agent — Specification
 
-**Status:** pre-v1 (v0.6.5)  
+**Status:** pre-v1 (v0.7.1)  
 **Module / package:** `github.com/GameplanePanel/gameplane/agent`
 
 ## Purpose
@@ -56,7 +56,7 @@ for a configured Minecraft Java checkpoint adapter. Its pod-bound
 - The agent does **not** expose a PTY or attach the game container directly. Games with consoleMode "pty" (e.g., Unity servers) are handled by the Gameplane API bridging the browser WebSocket to Kubernetes pod-attach; the agent is uninvolved.
 - The agent does **not** manage game processes or containers — all process/container control is the operator's job (scaling, restarts, resource limits).
 - The agent parses supported player-list responses and configured metric formats; it does not otherwise validate arbitrary RCON output for correctness.
-- The agent does **not** require a cluster metrics pipeline for its own resource-usage reporting (no metrics-server dependency); usage is sourced in-pod from `/proc` or cgroups. A Prometheus scrape of `/metrics` (via the chart's optional `serviceMonitors.enabled` PodMonitor) is supported but not required.
+- The agent does **not** require a cluster metrics pipeline for its own resource-usage reporting (no metrics-server dependency); usage is sourced in-pod from `/proc` or cgroups. A Prometheus scrape of `/metrics` (via the `gameplane-monitoring` add-on's PodMonitor) is supported but not required.
 - The agent does **not** implement game-specific business logic. Commands are declared in the module's template (`spec.capabilities`); built-in protocol adapters include player-list parsers and the read-only Minecraft Java operator-file reader. New games using supported command protocols require no agent code change.
 
 ## Directory & package layout
@@ -73,6 +73,7 @@ agent/
 │   ├── caps/                # Mirrors GameTemplate.spec.capabilities schema (JSON unmarshaling)
 │   ├── console/             # Duplex WebSocket console bridge (RCON stdin/stdout)
 │   ├── files/               # File-browser HTTP API (list, read, write, upload, mkdir, delete)
+│   ├── filepublish/         # No-replace publication for filesystems without rename flags
 │   ├── heartbeat/           # GameServer status patcher (lastHeartbeat, players, version, usage)
 │   ├── httpjson/            # Shared JSON response helpers
 │   ├── lifecycle/           # Stop sequence execution before scale-to-zero
@@ -87,7 +88,7 @@ agent/
 │   ├── status/              # Live metrics extraction via RCON + regex
 │   ├── target/              # Binds versioned agent routes to an immutable resource UID
 │   └── usage/               # Resource usage reader (/proc or cgroups; asynchronous per-directory disk usage)
-├── openapi.yaml             # Partial machine-readable HTTP contract (subset of routes)
+├── openapi.yaml             # Machine-readable HTTP contract of every route
 └── .testcoverage.yml        # Coverage gate (90% total, unit-only)
 ```
 
@@ -178,7 +179,7 @@ Resource usage env vars (set by the operator):
 
 While a GameServer is stopped, the operator can run a short-lived `<gs>-files` pod. Its agent serves file routes, including [UID-scoped readiness](#versioned-gateway-targets), `/healthz` and the metrics listener. The agent runs no heartbeat, RCON polling or status writer. The pod mounts the data volume, agent TLS Secret and active mod volume. It has no RCON password, mod-portal credentials or service-account token.
 
-### Endpoint groups (from mounted routes in cmd/main.go; openapi.yaml documents a subset)
+### Endpoint groups (from mounted routes in cmd/main.go; openapi.yaml documents them in full)
 
 **Outside the auth middleware, on the `--addr` control mux:**
 - `GET /healthz` — Liveness probe; returns `200 ok`. Registered outside the auth middleware. In mTLS mode (always used by the operator) the TLS handshake requires a verified client certificate for every path, including this one. In bearer-token fallback mode it answers without a token.
@@ -196,12 +197,12 @@ While a GameServer is stopped, the operator can run a short-lived `<gs>-files` p
   `--metrics-addr` listener: a scraper never needs the client cert that
   unlocks console/files/RCON on the control mux. `buildAgentContainer`
   (`operator/internal/controller/gameserver_controller.go`) declares this
-  listener's port as a named `metrics` containerPort (9090), and the chart's
-  agent `PodMonitor` targets it by that name rather than a bare
+  listener's port as a named `metrics` containerPort (9090), and the monitoring
+  add-on's agent `PodMonitor` targets it by that name rather than a bare
   `portNumber`, so the scrape works on any Prometheus-Operator CRD version.
   The games-namespace `default-deny-ingress` policy admits this port only
-  when an operator opts in via `serviceMonitors.scrapeNamespaceSelector`
-  (see `charts/gameplane/templates/networkpolicies.yaml`'s
+  when an operator opts in via `serviceMonitors.scrapeNamespaceSelector` of
+  the monitoring add-on (see `charts/gameplane-monitoring/templates/networkpolicies.yaml`'s
   `allow-prometheus-to-agent` policy and `docs/security.md`).
 
 **Protected (all require mTLS cert or bearer token):**
@@ -309,7 +310,7 @@ For an uploaded archive with `ARCHIVE_SOURCE_GAME_BUILD`, the copy worker inspec
 - **File write access**: `files.write` and `files.savePart` publish replacements owned by the unprivileged agent. For a different original owner, a Linux POSIX access ACL preserves that exact UID's owner permissions. The original group and all existing effective named-user, named-group and other permissions are retained; widening the ACL mask never revives previously masked grants. Subsequent edits retain this ACL. New files use `0o644` (`0o664` when the agent has a shared group, see **New files join the game's group**) and do not inherit extra named grants. Replacing another UID's file requires POSIX ACL support; preserving the original group requires that group to be available to the agent. Unsupported access metadata, a refused group change, or a detected concurrent regular-file replacement returns a conflict and leaves the previous file intact. This does not add privileges or grant access to other users. As with ordinary rename-based writes, an external process can still replace the destination after the final metadata check; callers must coordinate concurrent writers.
 - **Cross-UID file access regression**: The amd64 agent CI job runs `TestFileAccessAcrossUIDs` from a compiled test binary under a root harness. The harness launches capability-free agent UID 65532 and game UID 1000 subprocesses, checks writes and multipart uploads over real game-owned `0600`/`0644` files, verifies masked named-user/group access, and verifies atomic failure. The normal unprivileged suite skips this harness; production privileges are unchanged.
 - **Direct mod file permissions**: Non-extracted mod uploads and downloads are set to `mods.moduleFileMode` (`0o644`) before publication. Extracted mod files remain covered by the existing world-readable invariant.
-- **RCON is a lower-trust boundary**: The agent uses `netguard.IsAllowed()` for WebRcon dial operations (permissive, allows loopback and private addresses on the assumption game servers run inside the cluster), and `netguard.IsPublic()` (strict, permissive only for well-known registries) for mod-install downloads, assuming modules are less trusted than the operator.
+- **RCON is a lower-trust boundary**: The agent uses `netguard.IsAllowed()` for WebRcon dial operations (permissive, allows loopback and private addresses on the assumption game servers run inside the cluster), and `netguard.IsPublic()` (strict, public addresses only) for mod-install downloads, assuming modules are less trusted than the operator.
 - **Independent validation**. The API uses `gameaction.DecodeScopedRequest` and `gameaction.ResolveScoped` before dispatch on either transport. The agent repeats both checks on scoped RCON requests. It rejects ambiguous JSON, undeclared inputs and duplicate parameter declarations, checks required fields, and enforces the length and character limits. Kick and Ban reasons use `gameaction.CheckText` too.
 - **No persistent storage**: The agent has no database. GameServer status patches flow through the operator; all transient state (WebSocket streams, RCON sessions) is in-memory.
 - **Path confinement via chroot-style resolution and per-component validation**: The `files` package validates the requested path lexically in `resolve()` (direct traversal: `..`, `/`, absolute paths; reserved names are rejected with HTTP 400 `dotfile access denied`: names starting with `.gameplane` and the temp names `.write-`, `.create-`, `.upload-`, `.stream-`, `.edit-`, `.archive-`, `.manifest-`, `.ex-`, `.up-`, `.dl-`). Other dotfiles such as `.env` are ordinary files. It then resolves the path with `openat2` on the data-root descriptor using `RESOLVE_IN_ROOT|RESOLVE_NO_MAGICLINKS`, so a symlink with an absolute target or `..` resolves inside the root and never leaves it. Intermediate components are always followed; the last component is followed by operations that act on the target (list, read, download, write, upload, stream, setattr, `stat` with `follow=true`, statfs) and not by operations on the entry itself (delete, rename, mkdir, chown with nofollow, lstat, readlink, create-only writes). A resolved path that lands on a reserved name is refused too, also as a link target. The resolved real path is then walked with `openat(O_NOFOLLOW)` per component (directories also `O_DIRECTORY`) on a directory descriptor opened on the data root (`rooted_linux.go`), so a link swapped in after resolution is refused with HTTP 400 (`path escapes root (symbolic link in path)`) instead of followed. A kernel without `openat2` (before 5.6) answers 400 for any path through a link. Reads, writes, creates, deletes and listings use the descriptors they obtained (`fstatat`, `mkdirat`, `unlinkat`, `renameat`, `ServeContent` on the opened fd) and never re-open a path string, so replacing a checked directory or file with a symlink between validation and use cannot move the operation outside the root; a delete removes a symlink as the link it is and a recursive delete never follows links. The data-root path itself is the one trusted, followed component (it may be a symlink). `savePart` rejects reserved upload filenames; `/files/list` excludes reserved names from its output and a delete refuses trees containing them. For mod files, see [Scoped mod installs](#scoped-mod-installs).
@@ -336,18 +337,20 @@ For an uploaded archive with `ARCHIVE_SOURCE_GAME_BUILD`, the copy worker inspec
 
 - **`netguard`** (sibling module): SSRF dial-guard for egress validation. Agent uses `IsPublic()` for mod downloads and `IsAllowed()` for WebRcon dials. Operator uses `IsAllowed()` (permissive for git/http ModuleSource fetches).
 - **`gameaction`** (sibling module): Console-injection guard and command-template renderer. Agent calls `Resolve()` on RCON action inputs independently.
+- **`gp-module`** (sibling module): `pkg/serveraccess`, the server access definitions and file policy the access-checked routes apply.
 
 ### External
 
 | Module | Version | Purpose |
 |--------|---------|---------|
 | `github.com/go-chi/chi/v5` | v5.5.0 | HTTP router |
-| `github.com/coder/websocket` | v1.8.16 | WebSocket library for the console, log tail and Rust WebRcon |
+| `github.com/coder/websocket` | v1.8.17 | WebSocket library for the console, log tail and Rust WebRcon |
 | `k8s.io/apimachinery` | v0.37.4 | Kubernetes types for status patches |
 | `k8s.io/client-go` | v0.37.4 | Kubernetes client for heartbeat (GameServer status patches) |
 | `github.com/prometheus/client_golang` | v1.25.0 | Prometheus metrics (`/metrics` endpoint) |
 | `golang.org/x/sys` | v0.51.0 | Linux system calls (`openat2`, `renameat2`, `linkat`) |
 | `golang.org/x/crypto` | v0.62.0 | SSH client and `known_hosts` check for the sftp: repository helper |
+| `sigs.k8s.io/json` | v0.0.0-20250730193827-2d320260d730 | Strict JSON decoding of the installed-mods manifest |
 
 The agent, operator and api modules all use `k8s.io/apimachinery`/`k8s.io/client-go` v0.37.4; each module resolves its own version, so patch versions can drift between them as Dependabot bumps one module at a time.
 
@@ -386,7 +389,7 @@ The agent, operator and api modules all use `k8s.io/apimachinery`/`k8s.io/client
 
 ## References
 
-- **`agent/openapi.yaml`** — Partial machine-readable HTTP contract documenting a subset of the routes (security schemes, endpoint paths, request/response schemas).
+- **`agent/openapi.yaml`** — Machine-readable HTTP contract of every route (security schemes, endpoint paths, request/response schemas).
 - **`docs/architecture.md`** — System overview, data flow, and the "operator is authoritative" design principle.
 - **`docs/security.md`** — Auth model, threat boundaries, pod security defaults, and the module-trust relationship.
 - **`go.mod`** (agent) — Dependency versions and workspace references.
@@ -452,6 +455,14 @@ Pod templates gain the UID environment variable on reconciliation, which can
 roll existing game workloads during an operator upgrade.
 
 Disk scans run every five minutes, with a one-minute budget, a two-million-entry ceiling, and at most 128 nested directories. A failed or incomplete scan clears the reading. A blocked filesystem call can delay cancellation of the single reader. The heartbeat continues and expires stale usage. On shared filesystems a scan counts allocated blocks, so sparse files can use less space than their logical length.
+
+The access-checked routes, in one list. The panel calls them directly or under `/v1/targets/{uid}`. The API decides whether the caller may use them. The agent only checks what each route needs:
+
+- `/scoped/files/{operation}`: the `/files/*` operations, plus `GET /scoped/files/ready` and `GET /scoped/files/review`. The agent enforces the file policy that the panel sends in `X-Gameplane-File-Policy`.
+- `/scoped/players`: `GET`, the player count and names, always read fresh. No policy check in the agent.
+- `/scoped/content/v1/mods`: list and remove, plus `/install` and `/upload` (see [Scoped mod installs](#scoped-mod-installs)). `/scoped/mods/install` and `/scoped/mods/upload` are served too. Installs need a matching `intent`; list and removal have no extra check.
+- `/scoped/actions/run`: `POST`, one named action.
+- `/scoped/status/v1`: `GET`, the selected status readings. Served only under `/v1/targets/{uid}`, and not by a file-only pod.
 
 ## Scoped mod installs
 

@@ -10,6 +10,334 @@ Changes that are not released yet live in
 They are folded into this file when a version is released; see
 [`docs/contributing.md`](docs/contributing.md#changelog-entries).
 
+## [0.7.1] — 2027-01-02
+
+The optional features become charts of their own. DNS, SFTP, monitoring, the
+telemetry receiver, the MCP server, the syslog bridge and node diagnostics are
+now add-ons next to the main chart, and a Helm or Flux upgrade moves the ones
+you use by itself. **With Argo CD you move them by hand, so read the notes
+before you sync.** A default install no longer refuses 20 of the 35 official
+games. SQLite stays the default database, and PostgreSQL stays opt-in and
+experimental.
+
+### Upgrade Notes
+
+- **Upgrade to 0.7.0 first.** Coming from 0.6.x or older, follow
+  [Upgrade to per-server access](https://github.com/GameplanePanel/Gameplane/blob/v0.7.1/docs/upgrades/per-server-access.md)
+  to 0.7.0, check that the panel works, then upgrade to 0.7.1.
+- **Back up the panel's database before you upgrade.** 0.7.1 changes it, and
+  0.7.0 does not start on the changed database. The backup is the only
+  [way back](https://github.com/GameplanePanel/Gameplane/blob/v0.7.1/docs/upgrades/split-charts.md#going-back).
+- **Breaking: seven optional features are separate add-on charts.** If you use
+  none of them, upgrade as always. The full guide is
+  [Upgrade from 0.7.0 to 0.7.1](https://github.com/GameplanePanel/Gameplane/blob/v0.7.1/docs/upgrades/split-charts.md)
+  (PR #1438, PR #1441, PR #1442, PR #1443, PR #1445, PR #1450, PR #1507).
+  - **Helm and Flux:** upgrade as always, with your old settings left in. A job
+    installs the add-on of each feature you use, with its settings and data.
+    Each feature is off for about a minute, and open SFTP sessions are cut.
+    Afterwards take the old settings out of your values. With Flux, also add
+    the add-ons to Git.
+  - **Argo CD:** the upgrade stops before it changes anything. Follow the
+    [Argo CD section](https://github.com/GameplanePanel/Gameplane/blob/v0.7.1/docs/upgrades/split-charts.md#argo-cd)
+    before you sync.
+  - **Rights:** the job's service account is close to cluster admin. It exists
+    only while the job runs. Set `addonMigration.enabled=false` to
+    [move by hand](https://github.com/GameplanePanel/Gameplane/blob/v0.7.1/docs/upgrades/split-charts.md#move-by-hand-with-helm)
+    instead.
+  - **If an add-on cannot be installed,** the upgrade still succeeds and the
+    data is kept. **Admin settings → Add-ons** shows why.
+  - **Settings that leave the main chart:** `dns`, `sftp`, `mcpServer`,
+    `api.audit.webhook.syslogBridge`, `api.telemetry.receiver`,
+    `serviceMonitors`, `prometheusRules`, `grafanaDashboards` and
+    `capture.nodeDiagnostics`. The guide lists
+    [the new name of each one](https://github.com/GameplanePanel/Gameplane/blob/v0.7.1/docs/upgrades/split-charts.md#your-settings-feature-by-feature).
+  - **Kept:** the telemetry history, the SFTP host key, DNS zones and
+    credentials, the bridge token, captures and Service addresses. SFTP users
+    see no new host key.
+  - **Private registries and pinned digests:** there is one new image,
+    `addon-installer`. Mirror it, and add it to `image.digests` if you pin
+    images.
+- **Breaking: games that set no user run as their image's own user.** Before, a
+  default install refused 20 of the 35 official games, such as Valheim, Rust
+  and Palworld. That user is often root inside the container, so the game
+  namespace now enforces the `baseline` Pod Security level, which still blocks
+  access to the host. The other 15 games stay under the Restricted profile. See
+  [pod security](https://github.com/GameplanePanel/Gameplane/blob/v0.7.1/docs/security.md#pod-security)
+  (PR #1516).
+  - **To keep refusing such games,** set `podSecurity.enforceRestricted=true`
+    before you upgrade. The new default is `auto`.
+  - **With `--reuse-values`,** add `--set podSecurity.enforceRestricted=auto`
+    to get the new behaviour.
+  - **Game namespaces you manage yourself:** with the new default `auto`, label
+    them `baseline` instead of `restricted`. With
+    `podSecurity.enforceRestricted=true`, keep the `restricted` label.
+  - **Before you change a running install from `auto` to `true`,** stop the
+    games that set no user.
+- **Check TXT records you imported from a zone file.** They were stored with
+  their quotes, so SPF and DKIM records did not work. New imports are correct,
+  but old records are not changed: open each one and remove the quotes. See
+  [Import a zone file once](https://github.com/GameplanePanel/Gameplane/blob/v0.7.1/docs/dns.md#import-a-zone-file-once)
+  (PR #1509).
+- **Game servers restart once:** the agent image in every game pod changes, so
+  running game servers restart once after the operator upgrade. Upgrade at a
+  time when players can be disconnected.
+- **Git module source:** the default `defaultModuleSource.git.ref` moves to
+  `v0.7.1`. No module changes version. If you set it yourself, or upgrade with
+  `--reuse-values`, change it to `v0.7.1`.
+- **Pinned images and digests:** `--reuse-values` keeps any image `tag` or
+  `image.digests` map you set for an earlier release, and those images then
+  stay on the old release. Update or remove the pins, and pass this release's
+  `image-digests.yaml` if you pin digests.
+
+### Added
+
+- **An Add-ons page:** **Admin settings → Add-ons** lists the seven add-ons
+  with their version, says which are missing, older or newer than the panel,
+  and gives the `helm` command to copy. The same list is at `GET /admin/addons`
+  for admins (PR #1437, PR #1449).
+- **Install and upgrade add-ons from the panel:** the main admin can do it with
+  a button instead of a command. It is off by default, because it adds a Pod
+  with rights close to cluster admin. Read
+  [the security notes](https://github.com/GameplanePanel/Gameplane/blob/v0.7.1/docs/security.md#installing-add-ons-from-the-panel-optional),
+  then set `addonInstaller.enabled=true`. Each run is in the audit log
+  (PR #1457).
+- **The HTTP API has versions:** the panel's routes also answer under `/api/v1`.
+  The addresses without a version keep working and mean v1, so scripts and apps
+  need no change. From now on v1 only gains things, and a breaking change gives
+  that route its own v2. A few addresses, such as health checks, share links
+  and single sign-on, never get a version. The full list is in
+  [API versioning](https://github.com/GameplanePanel/Gameplane/blob/v0.7.1/docs/api-versioning.md)
+  (PR #1510).
+- **An alert when the telemetry receiver is down,**
+  `GameplaneTelemetryReceiverDown`, in the telemetry receiver add-on
+  (PR #1441).
+
+### Changed
+
+- **Alerts for SFTP and the DNS hub are switched on separately** in the
+  monitoring add-on, with `sftp.serviceMonitor`, `sftp.prometheusRule`,
+  `dns.serviceMonitor` and `dns.prometheusRule` (PR #1441).
+- **A game template that a server still uses cannot be deleted,** from the
+  dashboard, `kubectl` or a GitOps tool. Delete its servers first. If you
+  delete both at once, the template may need a second try once the server is
+  gone (PR #1541).
+- **Smaller chart packages:** the published charts are compressed harder, which
+  leaves more room below the size limit of a k3s `HelmChart` and of client-side
+  Argo CD. The files in them stay the same (PR #1525).
+- **The test report of a release covers the whole CI:** it opens with the
+  verdict, then lists what did not pass and what was not tested (PR #1526).
+
+### Fixed
+
+- **Clearer messages when something fails** (PR #1541):
+  - A module that could not be installed says why on its card.
+  - Creating a server on a cluster without a game template says that no game is
+    installed there. Before, it called the cluster unavailable.
+  - A backup that cannot start because the server's data volume is missing or
+    has no storage names that volume.
+  - Combined lists of servers, backups and schedules are marked as partial when
+    a cluster you may read does not answer.
+- **Theme sources finish syncing on slow connections:** a sync that took longer
+  than two minutes saved nothing and started again at once, so the theme
+  catalog was never updated. Each theme is now saved as soon as it is checked,
+  and a sync that runs out of time continues with the rest at the next one.
+  Verified themes that did not change are no longer downloaded again from an
+  OCI registry, and registry logins are reused, for module sources too
+  (PR #1556).
+- **Imported TXT records work:** the import of a zone file removes the quotes,
+  decodes escapes and joins long values that are split into several strings
+  (PR #1509).
+- **The last wake time of a server is no longer lost** when another change to
+  the server lands at the same moment (PR #1509).
+- **The SFTP page shows the right port** with `serviceType: NodePort`: the node
+  port that users connect to (PR #1443).
+
+## [0.7.0] — 2026-12-30
+
+A pre-v1 release that replaces the access model: each person gets exactly the
+rights they need on each server. Server roles, Blocks, invitations and approved
+quick actions are new, and installing a Counter-Strike 2 Workshop collection now
+works. Four notes below are breaking. **The upgrade from any 0.6.x release needs
+a maintenance window and removes the access people were given on single servers,
+so read the first note before anything else.** SQLite stays the default
+database, and PostgreSQL stays opt-in and experimental.
+
+### Upgrade Notes
+
+- **Breaking: the access model is replaced, and the upgrade needs a maintenance
+  window.** A plain `helm upgrade` from 0.6.x is refused. Follow
+  [Upgrade to per-server access](https://github.com/GameplanePanel/Gameplane/blob/v0.7.0/docs/upgrades/per-server-access.md)
+  from start to finish, with a backup of the database (PR #1237). In short:
+  1. Read the "Before the window" part. Make sure a built-in admin can sign in
+     with a local password. If you only use SSO, create that account with your
+     current release first.
+  2. Close the panel to users, stop the old API and pause GitOps. Running games
+     can stay online during this part. Take a database backup that you have
+     verified, before the CRDs or the release change.
+  3. Install 0.7.0 with `api.accessMaintenance=true` and
+     `api.accessResetCheckpoint=""`, then take the final database backup.
+  4. Run `access-reset dry-run`, check its report, then run
+     `access-reset activate` and `access-reset checkpoint`.
+  5. Reopen with `api.accessMaintenance=false` and the checkpoint's policy
+     digest in `api.accessResetCheckpoint`.
+
+  Argo CD and `helm template` need both values set by hand, see
+  [Argo CD](https://github.com/GameplanePanel/Gameplane/blob/v0.7.0/docs/argocd.md#upgrades-and-rollback)
+  and [Flux](https://github.com/GameplanePanel/Gameplane/blob/v0.7.0/docs/flux.md).
+  - **What is removed:** collaborators of servers, and the extra roles people
+    had on a cluster or namespace. Server owners and each person's main panel
+    role stay. **Users → Review assignments** lists what was removed, so that
+    you can give it back as a server role.
+  - **No way back without the backup:** never start an older API on the
+    upgraded database.
+  - **Update everything together:** agents, remote gateways, capture sidecars,
+    DNS managers and the SFTP daemon. Remote SFTP endpoints need a
+    [new service token](https://github.com/GameplanePanel/Gameplane/blob/v0.7.0/docs/sftp.md#remote-clusters).
+  - **Creating game templates** and changing their workload settings now needs
+    the new cluster-wide permission `templates:admin`. `templates:write` does
+    not include it.
+  - **Scripts:** the collaborator route answers 410, and overwriting a server
+    from an uploaded backup is now confirmed in a separate step.
+- **Coming from a 0.7.0 beta?** You do not repeat the reset. A quick action or
+  metric that you approved in an earlier beta may need its approval once more
+  before you can give it to someone for a whole cluster or namespace: a main
+  admin opens **Users → Server Role Library → Game Template Roles** and selects
+  **Reapprove permission**. Check pause and resume rights for Counter-Strike 2
+  given in a beta against the new permissions of module 1.3.1 (PR #1237).
+- **Breaking: publishing a server name in a DNS zone needs its own
+  permission.** Before, anyone who could edit a server could publish any free
+  name of a connected zone. Giving a server a new hostname in a connected zone,
+  or cloning a server that has one, now needs "Publish server names in a
+  selected DNS zone" for that zone. After the upgrade only admins have it, so
+  add it to the roles that need it. Published names stay, and names outside
+  connected zones are not affected. On a remote cluster, let the registered
+  identity
+  [list DNSZones](https://github.com/GameplanePanel/Gameplane/blob/v0.7.0/docs/gateway-install.md#remote-dns-zones),
+  or only admins can set new hostnames there. See
+  [Who may publish a name](https://github.com/GameplanePanel/Gameplane/blob/v0.7.0/docs/dns.md#who-may-publish-a-name)
+  (PR #1475).
+- **Breaking: three server settings are stricter again.** Every permission
+  (`*`) on the server's namespace is no longer enough to change DNS public
+  mappings, service annotations or `exec` probes. For
+  [DNS public mappings](https://github.com/GameplanePanel/Gameplane/blob/v0.7.0/docs/dns.md#public-mappings)
+  an admin can grant the networking edit permission for that one field on a
+  server (PR #1237).
+- **Breaking: default git module source moves to the v0.7.0 module tag:** the
+  chart's `defaultModuleSource.git.ref` now points at the module repository's
+  `v0.7.0` tag instead of `v0.6.5`. This only affects installs that set
+  `defaultModuleSource.type: git`; the default `oci` source is unaffected. A git
+  source serves one version per module, so these modules change version:
+  7-days-to-die 2.1.2, ark-survival-evolved 2.0.5, beammp 1.0.3, cs2 1.3.1,
+  enshrouded 1.1.2, euro-truck-simulator-2 1.0.3, factorio 1.1.4,
+  farming-simulator-25 1.0.3, fivem 1.0.3, minecraft-java 2.16.3,
+  mount-and-blade-2-bannerlord 1.1.4, nuclear-option 1.1.4, squad 1.1.4 and
+  the-isle 1.1.4. A Module pinned to an older version shows `Failed` with
+  `VersionUnavailable` until you repin it. If you set
+  `defaultModuleSource.git.ref` yourself, or upgrade with `--reuse-values`,
+  which keeps the old default, change it to `v0.7.0` in the same upgrade.
+- **Counter-Strike 2 on older installs:** module 1.3.1 needs Gameplane 0.7. On
+  0.6.x with the default `oci` source, a cs2 Module without `spec.version` shows
+  `Failed` with `IncompatibleOperator` as soon as 1.3.1 is the latest version in
+  the module registry. That can be shortly before this release page appears. Its
+  servers keep the template they have. If you stay on 0.6.x, set `spec.version`
+  to `1.2.0`.
+- **Game servers restart once:** the agent in every game pod changes, so running
+  game servers restart once after the operator upgrade. Upgrade at a time when
+  players can be disconnected.
+- **SSO-only installs skip the login page:** when local accounts are off and
+  exactly one SSO provider is on, the dashboard goes straight to that provider.
+  Set `api.oidc.autoRedirect: false` to keep the login page. If the provider is
+  down, open `/login?signed-out` to reach it. See
+  [Skipping the login page](https://github.com/GameplanePanel/Gameplane/blob/v0.7.0/docs/oidc.md#skipping-the-login-page)
+  (PR #1479).
+- **Pinned images and digests:** `--reuse-values` keeps any image `tag` or
+  `image.digests` map you set for an earlier release, and those images then
+  stay on the old release. Update or remove the pins, and pass this release's
+  `image-digests.yaml` if you pin digests.
+
+### Added
+
+- **Access per server:** give a person a server role on one server, or on every
+  server of a cluster or namespace. Viewer, Power User, Operator and
+  Administrator are included, and you can create your own roles. Someone with
+  access to one server sees only that server. A Block takes one right away from
+  a person even if a role grants it, and rights to files can be limited to
+  chosen folders. The same rules apply in the dashboard, the API, SFTP and the
+  MCP server. See
+  [Per-server access](https://github.com/GameplanePanel/Gameplane/blob/v0.7.0/docs/security.md#per-server-access)
+  (PR #1237).
+- **Quick actions for people without the console:** anyone with console access
+  can run a game's quick actions. An admin can also approve one action, such as
+  saving the world, and give only that action to someone who has no console
+  access. Some actions, such as reloading the configuration, stay limited to
+  console users. A game module can propose its own roles:
+  Counter-Strike 2 brings a Match referee who can pause and resume a match. See
+  [Actions](https://github.com/GameplanePanel/Gameplane/blob/v0.7.0/docs/module-authoring.md#actions)
+  (PR #1237).
+- **Invitations:** invite someone to the panel or to a single server with a
+  setup link, by email if you set up SMTP. Set `api.invitations.publicURL` to
+  use links. See
+  [Invitations](https://github.com/GameplanePanel/Gameplane/blob/v0.7.0/docs/standalone-panel.md#account-and-server-invitations)
+  (PR #1237).
+- **Reset built-in roles:** the role editor has a **Reset to default** button
+  for the panel roles operator and viewer and the four included server roles. It
+  loads what the role shipped with, and nothing changes until you save
+  (PR #1483).
+- **A warning before a risky game version change:** in **Settings →
+  Version**, saving an older game version, another loader or a version that cannot be compared now asks first,
+  because it can damage the world. By default Gameplane stops the server, takes
+  a backup and changes the version only after the backup has succeeded. Changes
+  made with `kubectl`, GitOps or the API are not checked, and a modpack that
+  changes the version does so before its own backup has finished. See
+  [Version changes that can damage the world](https://github.com/GameplanePanel/Gameplane/blob/v0.7.0/docs/custom-game-versions.md#version-changes-that-can-damage-the-world)
+  (PR #1480).
+
+### Changed
+
+- **Official modules updated (module v0.7.0):** 14 modules get refreshed game
+  images and a new version, listed above. Modules that follow the latest version
+  pick them up, and modules pinned to a version get them once you update the pin
+  (module PR #114).
+- **Backups and restores use restic 0.20.0** instead of 0.19.1, which brings two
+  security fixes and several restore fixes. Existing repositories keep working
+  and need no change. If you set `operator.resticImage` yourself, or upgrade
+  with `--reuse-values`, which keeps the old default, change it to
+  `restic/restic:0.20.0` (PR #1491).
+- **Other dependencies updated:** Tailscale tunnels use Tailscale 1.106.8, and
+  the libraries behind the console, the logs and the dashboard are newer. You do
+  not need to change anything (PR #1488, PR #1491, PR #1494).
+
+### Fixed
+
+- **Counter-Strike 2 Workshop collections can be installed** from the
+  **Modpacks** tab. Before, it listed collections but always said that no
+  version was available. If **Workshop Collection ID** is filled in under the
+  game configuration, clear it first. See
+  [Workshop collections](https://github.com/GameplanePanel/Gameplane/blob/v0.7.0/docs/modpacks.md#workshop-collections-for-counter-strike-2)
+  (PR #1474).
+- **File saves, uploads and downloads are cut off less often:** while one is
+  open, the API keeps checking that you still have access. One failed database
+  or Kubernetes read during that check no longer stops the transfer. Access that
+  was taken away still stops it within five seconds, and the API log says when a
+  check closed a stream (PR #1500).
+- **Share links no longer say "not found" while a server starts** (PR #1498).
+- **New clusters no longer show as unhealthy right after you add them:** the
+  operator checks a cluster again as soon as its kubeconfig Secret appears
+  (PR #1495).
+- **Git module sources over SSH work:** a source that uses `known_hosts` always
+  failed with "read-only file system" (PR #1501).
+- **The first backup to a new S3 bucket starts right away:** Gameplane creates
+  the missing bucket when the credentials allow it. Before, that backup waited
+  for many minutes (PR #1501).
+- **Security update for PostgreSQL installs:** the API uses pgx 5.14.1, which
+  fixes four security holes in the PostgreSQL driver (GHSA-w722-7wvf-5whx,
+  GHSA-xj8m-whmx-jxhc, GHSA-6h54-xp68-7vc5 and GHSA-m6r9-8553-h4xj). The default
+  SQLite database is not affected. If your own connection string has
+  `sslmode=verify-ca` but no root certificate, the server's host name must now
+  match its certificate; otherwise the API cannot connect. Set `sslrootcert` to
+  keep the old check. The driver no longer supports PostgreSQL 14 (PR #1494,
+  PR #1491).
+
 ## [0.6.5] — 2026-12-27
 
 A pre-v1 release with everything merged since v0.6.4 except per-server access

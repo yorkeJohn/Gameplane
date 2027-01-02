@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/GameplanePanel/gameplane/api/internal/audit"
 	"github.com/GameplanePanel/gameplane/api/internal/auth"
@@ -141,12 +142,16 @@ func parseZoneFile(text, zone string, defaultTTL int64) zoneFileParse {
 		res.rejected = append(res.rejected, dnsImportRejected{Line: e.line, Text: zoneFileText(e.text, 200), Reason: reason})
 	}
 	for _, e := range splitZoneEntries(text) {
-		if e.open {
-			reject(e, "unbalanced parentheses")
-			continue
-		}
-		if e.bad != "" {
-			reject(e, e.bad)
+		if e.open || e.bad != "" {
+			reason := e.bad
+			if e.open {
+				reason = "unbalanced parentheses"
+			}
+			// The rejected line's owner is unknown, so its indented followers must not inherit an older one.
+			if len(e.tokens) == 0 || !e.leadingSpace && !strings.HasPrefix(e.tokens[0], "$") {
+				lastOwner = ""
+			}
+			reject(e, reason)
 			continue
 		}
 		toks := e.tokens
@@ -259,6 +264,14 @@ func parseZoneFile(text, zone string, defaultTTL int64) zoneFileParse {
 		if rdata == "" {
 			reject(e, "no record data")
 			continue
+		}
+		if typ == "TXT" {
+			text, err := zoneTXTValue(toks[idx:])
+			if err != nil {
+				reject(e, err.Error())
+				continue
+			}
+			rdata = text
 		}
 		rdata = qualifyZoneTarget(typ, rdata, origin)
 		if len(rdata) > dnsMaxValueLen {
@@ -435,6 +448,49 @@ func lexZoneLine(line string) zoneLine {
 	out.unterminated = inQuote
 	flush()
 	return out
+}
+
+// zoneTXTValue turns the data of a TXT record into the plain text that the
+// records API stores and the DNS hub serves byte for byte. It drops the quotes
+// around each string, decodes the RFC 1035 escapes (\X and \DDD) and joins the
+// strings of one record without a separator, the way SPF and DKIM readers do.
+// Text that a record set cannot hold is refused here, because the hub would
+// refuse the whole zone for it.
+func zoneTXTValue(toks []string) (string, error) {
+	var out strings.Builder
+	for _, tok := range toks {
+		for i := 0; i < len(tok); i++ {
+			switch c := tok[i]; {
+			case c == '"':
+				// Only a quote around a string: one inside it is escaped.
+			case c != '\\':
+				out.WriteByte(c)
+			case i+1 < len(tok) && !zoneFileDigits(tok[i+1:i+2]):
+				i++
+				out.WriteByte(tok[i])
+			case i+3 < len(tok) && zoneFileDigits(tok[i+1:i+4]):
+				v, err := strconv.ParseUint(tok[i+1:i+4], 10, 8)
+				if err != nil {
+					return "", errors.New("a \\DDD escape must be from 000 to 255")
+				}
+				out.WriteByte(byte(v))
+				i += 3
+			default:
+				return "", errors.New("incomplete backslash escape")
+			}
+		}
+	}
+	text := out.String()
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("the text is empty")
+	}
+	if !utf8.ValidString(text) {
+		return "", errors.New("the text is not valid UTF-8")
+	}
+	if strings.ContainsFunc(text, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+		return "", errors.New("the text holds a control character")
+	}
+	return text, nil
 }
 
 // qualifyZoneTarget makes the host name in the data of a CNAME, NS, MX or SRV

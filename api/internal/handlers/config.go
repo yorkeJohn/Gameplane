@@ -278,7 +278,7 @@ func (h *configHandler) saveSettings(ctx context.Context, section string, canon 
 		if err := json.Unmarshal(canon, &c); err != nil {
 			return fmt.Errorf("decode telemetry config: %w", err)
 		}
-		return telemetry.ApplyConsent(ctx, tx, h.telemetry.Dest, h.telemetry.Interval,
+		return telemetry.ApplyConsent(ctx, tx, h.telemetry.dest(), h.telemetry.Interval,
 			c.SendMetrics, c.Extended, db.TelemetryConsentAdmin)
 	})
 }
@@ -658,7 +658,7 @@ func (h *configHandler) buildInstallTimeSettings() json.RawMessage {
 		}
 		// roleRules is the same seed as one ordered list (spec 034). It is
 		// present whenever mapping is on, from either the new or old flags;
-		// roleMappings stays for one release so older dashboards still render.
+		// roleMappings is part of API v1 (docs/api-versioning.md).
 		if rules := h.helmPolicy.EffectiveRules(); rules != nil {
 			oidcHelm["roleRules"] = rules
 		}

@@ -36,8 +36,10 @@ cd "$(dirname "$0")"
 # Login tally (operator bucket): TestGameServer_SecurityOverrideAppliesOnRestart
 # does zero logins. TestAPI_SecurityOverride_PermissionAndRootRule adds one
 # e2e-admin login and one login as its own custom-role user (two logins).
+# TestAPI_VersionedAddresses adds one e2e-admin login (five in this bucket).
 bucket_operator() { cat <<'EOF'
 TestHelmInstall_AllPodsReady
+TestAPI_VersionedAddresses
 TestHelmInstall_OperatorSecretNamespaceBoundary
 TestHelmInstall_AllCRDsPresent
 TestHelmInstall_CRDApplyHookRunsOnFreshInstall
@@ -439,6 +441,7 @@ TestAPI_SSORoleRules
 TestMultiCluster_ClusterDispatchAndScopedRBAC
 TestMultiCluster_GatewayParity
 TestMultiCluster_TokenRemoteGrant
+TestMultiCluster_UpgradeSplit
 EOF
 }
 
@@ -451,6 +454,17 @@ bucket_upgrade() { cat <<'EOF'
 TestUpgrade_FromPreviousRelease
 EOF
 }
+
+# Same start, on a cluster of its own: the test turns every optional feature on
+# in the published release and upgrades across the split into add-on charts
+# (spec 058). The e2e-upgrade job sets it up with GAMEPLANE_UPGRADE_ADDONS=1.
+# One admin login.
+bucket_upgrade_split() { printf '%s\n' TestUpgrade_SplitCharts; }
+
+# The same start from the first public release (v0.2.0-beta.3), with the two
+# stops the upgrade guides ask for on the way to the working tree: v0.6.5 and
+# v0.7.0. Set up like upgrade-split. Two logins per stop.
+bucket_upgrade_first_release() { printf '%s\n' TestUpgrade_FromFirstRelease; }
 
 # Runs alone after the normal PostgreSQL API buckets: upgrades the populated
 # release and stops/restores its database. No parallel tests may share it.
@@ -474,13 +488,13 @@ EOF
 }
 
 # optional-components owns its cluster: TestOptionalComponents_Lifecycle runs
-# `helm upgrade --reuse-values` to enable the MCP server and the audit-syslog
-# bridge, so it owns the bucket's cluster. Login budget: 2 (one admin, one
+# `helm upgrade --reuse-values` and installs the MCP server and audit syslog
+# bridge add-ons, so it owns the bucket's cluster. Login budget: 2 (one admin, one
 # restricted user). The bucket's other tests are non-parallel, so Go runs them
 # before the parallel lifecycle test resumes, and each puts the release back to
 # its default state on cleanup:
-# TestOptionalComponents_MCPScope re-enables the MCP server itself, scales the
-# API to 0 and back, disables the MCP server again, and makes no logins.
+# TestOptionalComponents_MCPScope installs the MCP server add-on itself, scales the
+# API to 0 and back, uninstalls the add-on again, and makes no logins.
 # TestOptionalComponents_S3AuditDelivery points the API's S3 audit sink at an
 # in-cluster MinIO (fixtures/s3-store.yaml), checks the uploaded objects, then
 # takes the store down, restarts the API and brings the store back without its
@@ -505,6 +519,7 @@ EOF
 # Dedicated release: enables real PSA enforcement and privileged diagnostics.
 bucket_restricted_workloads() { cat <<'EOF'
 TestRestrictedWorkloads_NodeCaptureAndTokenRotation
+TestRestrictedWorkloads_ImageDefaultUser
 EOF
 }
 
@@ -569,7 +584,7 @@ EOF
 
 bucket_network_isolation() {
 	printf '%s\n' TestNetworkIsolation_EnforcedAndUpgrade TestNetworkIsolation_ProbeOutput TestNetworkIsolation_BundledDatabase \
-		TestNetworkIsolation_InClusterGatewayAndRepository
+		TestNetworkIsolation_InClusterGatewayAndRepository TestAddon_NetworkRules
 }
 
 # standalone owns its cluster (spec 025 OD-7): TestStandalone_HelmPanelLifecycle
@@ -587,11 +602,15 @@ TestBundledDB_MissingCloudNativePG
 EOF
 }
 
-# sftp owns its cluster: TestSFTP_Lifecycle runs `helm upgrade --reuse-values`
-# to enable the SFTP endpoint, so it cannot share a cluster with other tests.
+# sftp owns its cluster: TestSFTP_Lifecycle installs the SFTP add-on beside the
+# bucket's panel, so it cannot share a cluster with other tests.
+# TestSFTP_UpgradeSplit (spec 058) is not parallel, so it runs first: it moves
+# SFTP from the main release to the add-on, makes no login, and uninstalls the
+# add-on again.
 # Admin logins: one. SFTP logins share the auth limiter; see the test's doc
 # comment for the per-user budget. amd64 only, like standalone.
 bucket_sftp() { cat <<'EOF'
+TestSFTP_UpgradeSplit
 TestSFTP_Lifecycle
 EOF
 }
@@ -606,15 +625,20 @@ EOF
 }
 
 # dns (spec 046): DNS record managers. Owns its cluster like sftp: the first
-# TestDNS_* test runs `helm upgrade --reuse-values` to enable the DNS layer
-# (hub, rfc2136 and zone managers) and brings up the BIND fixture from
-# testdata/dns/. The cloud provider tests skip unless their DNS_E2E_* secrets
+# TestDNS_* test installs the DNS add-on chart gameplane-dns (hub, rfc2136 and
+# zone managers) and brings up the BIND fixture from testdata/dns/.
+# TestDNS_UpgradeSplit (spec 058) is not parallel, so it runs before the rest:
+# it starts from a release that rendered DNS itself, moves it to the add-on,
+# and leaves that add-on for the others. The cloud provider tests skip unless their DNS_E2E_* secrets
 # are set. TestDNS_MinecraftJavaSRVJoin_Joined needs GAMEPLANE_E2E_GAME_BOT=1
 # (the CI leg sets it). Login tally: one e2e-admin login for the shared
-# fixture plus one per provider test that runs, at most 4 of the ~7 ceiling.
+# fixture, one for the publish permission test and one per provider test that
+# runs, at most 5 of the ~7 ceiling.
 # amd64 only, like sftp.
 bucket_dns() { cat <<'EOF'
+TestDNS_UpgradeSplit
 TestDNS_RecordManagers
+TestDNS_PublishPermission
 TestDNS_MinecraftJavaSRVJoin_Joined
 TestDNS_ProviderCloudflare
 TestDNS_ProviderOVH
@@ -673,8 +697,150 @@ TestBundledDB_SingleMachine
 EOF
 }
 
+# The features-* buckets close the gaps that test/e2e/features.json lists: each
+# test covers claims of FEATURES.md that no older test proves. They are ordinary
+# buckets, so a change to a component runs every one of its tests here as well.
+# featureAdmin (feature_helpers_e2e_test.go) shares one admin session in each
+# bucket, so the login budget only pays for the users a test signs in itself.
+# deploy/kind/features.sh installs what a bucket needs beside the default chart.
+
+# features-servers: Game servers: console protocols, files, mods, players, clones and events.
+# FeatureServers_Namespaces and _StandaloneRegistryKeys change or add a Helm
+# release and do not run in parallel. Downloads come from the public registries.
+bucket_features_servers() { cat <<'EOF'
+TestFeatureServers_Clone
+TestFeatureServers_ConsoleProtocols
+TestFeatureServers_EventsAndPhase
+TestFeatureServers_Files
+TestFeatureServers_GracefulStop
+TestFeatureServers_KeyedRegistries
+TestFeatureServers_Logs
+TestFeatureServers_ModUpdates
+TestFeatureServers_Modpack
+TestFeatureServers_Namespaces
+TestFeatureServers_OwnershipAndDelegation
+TestFeatureServers_PTYActions
+TestFeatureServers_Players
+TestFeatureServers_Registries
+TestFeatureServers_SettingsConfig
+TestFeatureServers_StandaloneRegistryKeys
+TestFeatureServers_SteamNames
+TestFeatureServers_Wipe
+EOF
+}
+
+# features-content: Modules, module sources, schedules, backup repositories and the Helm
+# options. Needs the `modules` submodule, oras, cosign and python3 with PyYAML.
+bucket_features_content() { cat <<'EOF'
+TestFeatureContent_ActionInputValidation
+TestFeatureContent_BackupQuiesceDefault
+TestFeatureContent_EditorSchemas
+TestFeatureContent_GitSource
+TestFeatureContent_GpModuleCLI
+TestFeatureContent_HTTPArchiveSource
+TestFeatureContent_HelmDashboard
+TestFeatureContent_HelmOptions
+TestFeatureContent_ModuleSpecs
+TestFeatureContent_PublishSignedBundle
+TestFeatureContent_ResticRepositories
+TestFeatureContent_ReusedClaims
+TestFeatureContent_ScheduleTimesAndKeepAll
+TestFeatureContent_TemplateInUse
+TestFeatureContent_UnreachableSourceModule
+TestFeatureContent_VersionLoaderSwitch
+EOF
+}
+
+# features-network: Addresses, tunnels, DNS, idle sleep and wake. Runs on Cilium; the idle
+# tests wait out the real five-minute floor.
+bucket_features_network() { cat <<'EOF'
+TestFeatureNetwork_AddressManagers
+TestFeatureNetwork_ClusterIPAndNodePort
+TestFeatureNetwork_DNS
+TestFeatureNetwork_IdleSleepAndWake
+TestFeatureNetwork_IdleStaleHeartbeat
+TestFeatureNetwork_SourceRanges
+TestFeatureNetwork_TunnelWhileAsleep
+TestFeatureNetwork_WakeProtocols
+TestFeatureNetwork_WakeWindows
+EOF
+}
+
+# features-alerts: Notifications, telemetry, metrics and system logs, with a real Prometheus.
+bucket_features_alerts() { cat <<'EOF'
+TestFeatureAlerts_BundledReceiver
+TestFeatureAlerts_Metrics
+TestFeatureAlerts_MonitoringObjects
+TestFeatureAlerts_Notifications
+TestFeatureAlerts_StandaloneTelemetryProvider
+TestFeatureAlerts_SystemLogs
+TestFeatureAlerts_TelemetryReport
+EOF
+}
+
+# features-access: Sign-in, sharing, audit, network policies and release keys. Adds a second
+# panel-only release in e2e-features-access.
+bucket_features_access() { cat <<'EOF'
+TestFeatureAccess_AccountRemoval
+TestFeatureAccess_AuditSinksAndScopes
+TestFeatureAccess_AuditTrail
+TestFeatureAccess_CSRF
+TestFeatureAccess_ControlPlaneHardening
+TestFeatureAccess_GameSidecars
+TestFeatureAccess_IsolatedPanel
+TestFeatureAccess_PasswordRedaction
+TestFeatureAccess_PrimaryAdminOnly
+TestFeatureAccess_ReleaseKeyChain
+TestFeatureAccess_ShareFollowsCreator
+TestFeatureAccess_SignInSettings
+TestFeatureAccess_Syslog
+TestFeatureAccess_ThemeHTTPSource
+TestFeatureAccess_TrustedProxy
+TestFeatureAccess_UnlabelledSecrets
+EOF
+}
+
+# features-clusters: Several sites and the standalone panel. Needs two kind clusters and
+# docker compose, like the multicluster bucket.
+bucket_features_clusters() { cat <<'EOF'
+TestFeatureClusters_ClusterOps
+TestFeatureClusters_ComposeBinding
+TestFeatureClusters_DialGuard
+TestFeatureClusters_FleetAcrossSites
+TestFeatureClusters_Gateway
+TestFeatureClusters_Inventory
+TestFeatureClusters_ModWrites
+TestFeatureClusters_ProvisionedKey
+TestFeatureClusters_StandalonePanel
+EOF
+}
+
+# features-storage: Backups from CSI volume snapshots, on the hostpath test driver.
+bucket_features_storage() { cat <<'EOF'
+TestFeatureStorage_VolumeSnapshotBackup
+EOF
+}
+
+# addons owns its cluster: one test uninstalls and reinstalls an add-on
+# release (spec 058) that other buckets rely on, the others install
+# panel-only releases in their own namespaces and upgrade them across the split.
+# Two admin logins and one of a user without rights.
+bucket_addons() { cat <<'EOF'
+TestAddon_TelemetryReceiver_InstallRemove
+TestAddon_UpgradeSplit_TelemetryReceiver
+TestAddon_UpgradeSplit_NothingToMove
+TestAddon_UpgradeSplit_PartFails
+TestAddon_UpgradeSplit_Monitoring
+TestAddon_Monitoring_InstallRemove
+TestAddon_UpgradeSplit_Everything
+TestAddon_VersionBehind
+TestAddon_PanelInstall
+TestEmbeddedChart_Applies
+EOF
+}
+
 bucket_names() {
-	printf '%s\n' operator api-auth api-roles api-rbac api-agent api-mods ratelimit bot-fast bot-heavy multicluster upgrade postgres-availability postgres-pitr postgres-upgrade postgres-ha telemetry capture-overhead optional-components restricted-workloads wake-hostport network-isolation management-placement backup-preparation backup-archives monitoring recovery standalone sftp themes dns bundled-db bundled-db-single
+	printf '%s\n' operator api-auth api-roles api-rbac api-agent api-mods ratelimit bot-fast bot-heavy multicluster upgrade upgrade-split upgrade-first-release postgres-availability postgres-pitr postgres-upgrade postgres-ha telemetry capture-overhead optional-components restricted-workloads wake-hostport network-isolation management-placement backup-preparation backup-archives monitoring recovery standalone sftp themes dns addons bundled-db bundled-db-single features-servers features-content features-network features-alerts features-access features-clusters features-storage
 }
 
 list_bucket() {
@@ -690,6 +856,8 @@ list_bucket() {
 	bot-heavy) bucket_bot_heavy ;;
 	multicluster) bucket_multicluster ;;
 	upgrade) bucket_upgrade ;;
+	upgrade-split) bucket_upgrade_split ;;
+	upgrade-first-release) bucket_upgrade_first_release ;;
 	postgres-availability) bucket_postgres_availability ;;
 	postgres-pitr) bucket_postgres_pitr ;;
 	postgres-upgrade) bucket_postgres_upgrade ;;
@@ -708,9 +876,17 @@ list_bucket() {
 	sftp) bucket_sftp ;;
 	themes) bucket_themes ;;
 	dns) bucket_dns ;;
+	addons) bucket_addons ;;
 	bundled-db) bucket_bundled_db ;;
 	bundled-db-single) bucket_bundled_db_single ;;
 	monitoring) bucket_monitoring ;;
+	features-servers) bucket_features_servers ;;
+	features-content) bucket_features_content ;;
+	features-network) bucket_features_network ;;
+	features-alerts) bucket_features_alerts ;;
+	features-access) bucket_features_access ;;
+	features-clusters) bucket_features_clusters ;;
+	features-storage) bucket_features_storage ;;
 	*)
 		echo "unknown bucket: $1 (known: $(bucket_names | tr '\n' ' '))" >&2
 		exit 2

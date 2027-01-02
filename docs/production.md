@@ -37,7 +37,7 @@ reserves about 0.2 CPU cores and 150 MiB. The games decide the rest. Work out th
 node count with [a first estimate](sizing.md#a-first-estimate) and keep room for
 the largest server to start on another node. In a benchmark with chart defaults
 the panel keeps up with 500 running servers, and with 1000 if you raise the
-limits of the operator and the API. Read [scalability](scalability.md) if you plan for more than 500.
+limits of the operator and the API. It was measured before [per-server access](scalability.md#per-server-access). Read [scalability](scalability.md) if you plan for more than 500.
 
 ## 1. Prepare the cluster
 
@@ -104,6 +104,11 @@ can read the same annotations, so the chart needs no changes:
 providers:
   kubernetesIngressNGINX:
     enabled: true
+ports:
+  websecure:
+    transport:
+      respondingTimeouts:
+        readTimeout: 0   # the default of 60s cuts off longer uploads
 service:
   spec:
     externalTrafficPolicy: Local
@@ -289,8 +294,13 @@ go through this list:
 | `operator.addressManager` | `metallb` or `cilium`, if servers should ask for an address from a pool. |
 
 These defaults are already right for production, so leave them alone:
-`podSecurity.enforceRestricted`, `networkPolicies.enabled`, and the signature
-checks for modules and themes.
+`networkPolicies.enabled`, and the signature checks for modules and themes.
+
+`podSecurity.enforceRestricted` is `auto` by default, so every official game
+starts, some of them as root inside their container. Set it to `true` when
+people you do not trust run game servers, and stop the games that set no user
+first if you change it later: Pods that already run are not deleted. See
+[pod security](security.md#pod-security).
 
 ## 5. Install
 
@@ -301,7 +311,7 @@ check the chart's signature with
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
 
 ```sh
-VERSION=0.6.5
+VERSION=0.7.1
 curl -fsSLO "https://github.com/GameplanePanel/Gameplane/releases/download/v$VERSION/image-digests.yaml"
 curl -fsSLo gameplane-cosign.pub \
   "https://raw.githubusercontent.com/GameplanePanel/Gameplane/v$VERSION/signing/cosign.pub"
@@ -367,7 +377,7 @@ two files come from this repository:
 ```sh
 BASE="https://raw.githubusercontent.com/GameplanePanel/Gameplane/master/docs/examples/monitoring"
 curl -fsSLO "$BASE/kube-prometheus-stack-values.yaml"
-curl -fsSLo monitoring-values.yaml "$BASE/gameplane-values.yaml"
+curl -fsSLo monitoring-values.yaml "$BASE/gameplane-monitoring-values.yaml"
 
 helm upgrade --install monitoring \
   oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack \
@@ -375,8 +385,17 @@ helm upgrade --install monitoring \
   -f kube-prometheus-stack-values.yaml
 ```
 
-Then run the install command from step 5 again with `-f monitoring-values.yaml`
-added, and keep that file for later upgrades. With your own Prometheus, follow
+Then install the monitoring add-on, with the namespace and version of step 5, and
+keep its file for later upgrades:
+
+```sh
+helm upgrade --install gameplane-monitoring \
+  oci://ghcr.io/gameplanepanel/charts/gameplane-monitoring \
+  --version <version> --namespace gameplane-system \
+  -f monitoring-values.yaml
+```
+
+With your own Prometheus, follow
 [complete setup](monitoring.md#complete-setup) instead.
 
 An alert that nobody receives is useless. Set up a receiver in Alertmanager and

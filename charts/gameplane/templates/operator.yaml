@@ -266,6 +266,36 @@ subjects:
     namespace: {{ $.Release.Namespace }}
 ---
 {{- end }}
+{{- $moduleNS := .Values.operator.moduleNamespace | default .Release.Namespace }}
+{{- if and (not (and (eq (include "gameplane.apiEnabled" .) "true") (not .Values.api.standalone))) (ne $moduleNS .Release.Namespace) }}
+# Without the native API, verified module proofs and translations are written to the module namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-operator-module-configmaps
+  namespace: {{ $moduleNS }}
+  labels: {{- include "gameplane.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-operator-module-configmaps
+  namespace: {{ $moduleNS }}
+  labels: {{- include "gameplane.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-operator-module-configmaps
+subjects:
+  - kind: ServiceAccount
+    name: gameplane-operator
+    namespace: {{ .Release.Namespace }}
+---
+{{- end }}
 # Spec 035 key sharing: the operator reads exactly one managed Secret (the
 # CurseForge key the API stores) in the credentials namespace, uncached via the
 # API reader. resourceNames-scoped, get only, so no list/watch and no
@@ -491,9 +521,6 @@ spec:
             - {{ printf "--wake-start-limit=%v" . | quote }}
             {{- end }}
             - --control-plane-namespace={{ include "gameplane.operatorClusterCredentialsNamespace" . }}
-            {{- if eq (include "gameplane.dnsEnabled" .) "true" }}
-            - --dns-enabled
-            {{- end }}
             {{- if not $rbac.remoteClusters }}
             - --remote-clusters=false
             {{- end }}
@@ -502,16 +529,15 @@ spec:
             - --module-configmap-namespace={{ include "gameplane.credentialsNamespace" . }}
             {{- end }}
             - --module-namespace={{ .Values.operator.moduleNamespace | default .Release.Namespace }}
-            - --restricted-workloads={{ .Values.podSecurity.enforceRestricted }}
+            {{- $podSecurityLevel := include "gameplane.podSecurityLevel" . }}
+            - --restricted-workloads={{ ne $podSecurityLevel "" }}
+            {{- if eq $podSecurityLevel "baseline" }}
+            - --allow-image-default-user
+            {{- end }}
             - --agent-token-expiration-seconds={{ .Values.operator.agentTokenExpirationSeconds | default 3600 }}
             {{- if and .Values.capture .Values.capture.enabled }}
             - --capture-enabled=true
             - --capture-sidecar-image={{ include "gameplane.captureImage" . }}
-            {{- $diagnostics := include "gameplane.nodeDiagnostics" . | fromJson }}
-            {{- if $diagnostics.enabled }}
-            - --diagnostics-namespace={{ $diagnostics.namespace }}
-            - --diagnostics-storage-class={{ $diagnostics.storageClass | default "" }}
-            {{- end }}
             - --capture-default-retention-seconds={{ .Values.capture.defaultRetentionSeconds | int64 }}
             - --capture-max-retention-seconds={{ .Values.capture.maxRetentionSeconds | int64 }}
             - --capture-default-max-duration-seconds={{ .Values.capture.defaultMaxDurationSeconds | int64 }}
@@ -577,10 +603,6 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            {{- if (.Values.sftp | default dict).enabled }}
-            - name: GAMEPLANE_SFTP_HOST_KEY_SECRET
-              value: {{ ((.Values.sftp | default dict).hostKeySecret | default "gameplane-sftp-host-key") | quote }}
-            {{- end }}
           ports:
             - { name: metrics, containerPort: 8080 }
             - { name: health,  containerPort: 8081 }
@@ -610,12 +632,17 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
           volumeMounts:
+            # Git module sources over SSH write their known_hosts here.
+            - { name: tmp, mountPath: /tmp }
+            {{- include "gameplane.addonMounts" (list "dns" "sftp" "node-diagnostics") | indent 12 }}
             - { name: agent-ca, mountPath: /etc/gameplane/agent-ca, readOnly: true }
             - { name: agent-client, mountPath: /etc/gameplane/agent-client, readOnly: true }
             {{- if .Values.operator.localModules.enabled }}
             - { name: local-modules, mountPath: {{ .Values.operator.localModules.mountPath }}, readOnly: true }
             {{- end }}
       volumes:
+        - { name: tmp, emptyDir: { sizeLimit: 16Mi } }
+        {{- include "gameplane.addonVolumes" (list "dns" "sftp" "node-diagnostics") | indent 8 }}
         - name: agent-ca
           secret: { secretName: {{ .Values.api.agentMTLS.caSecretRef.name }} }
         - name: agent-client

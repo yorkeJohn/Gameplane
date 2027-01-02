@@ -126,14 +126,15 @@ const captureFileCleanupBudget = 5 * time.Minute
 // over mTLS through the <gs>-agent Service, and monitors completion.
 type NetworkCaptureReconciler struct {
 	client.Client
-	APIReader                        client.Reader
-	Scheme                           *runtime.Scheme
-	SidecarClient                    SidecarCaptureClient
-	CaptureEnabled                   bool
-	RestrictedWorkloads              bool
-	DiagnosticsNamespace             string
+	APIReader           client.Reader
+	Scheme              *runtime.Scheme
+	SidecarClient       SidecarCaptureClient
+	CaptureEnabled      bool
+	RestrictedWorkloads bool
+	// NodeDiagnostics returns what the node diagnostics add-on set up (spec
+	// 058). Nil, or an empty namespace, means that it is not installed.
+	NodeDiagnostics                  func() NodeDiagnostics
 	ProtectedNamespaces              []string
-	DiagnosticsStorageClass          string
 	AgentCASecretName                string
 	AgentCASecretNamespace           string
 	CaptureSidecarImage              string
@@ -397,6 +398,10 @@ func (r *NetworkCaptureReconciler) reconcile(ctx context.Context, req ctrl.Reque
 			Namespace: nc.Namespace,
 			Name:      fmt.Sprintf("%s-0", gs.Name),
 		}, &pod); err != nil {
+			// A stopped server has no pod; failing now stops the capture from waiting and starting on a later start.
+			if apierrors.IsNotFound(err) {
+				return r.fail(ctx, &nc, "target game Pod does not exist; start the server before capturing")
+			}
 			return ctrl.Result{}, fmt.Errorf("get game pod for ephemeral container injection: %w", err)
 		}
 		owned, err := capturePodOwnedBy(ctx, r.nodeReader(), &gs, &pod)
@@ -410,7 +415,7 @@ func (r *NetworkCaptureReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		if bound := nc.Annotations[capturePodUIDAnnotation]; bound != "" && bound != string(pod.UID) {
 			return r.failWithReason(ctx, &nc, "PodRestarted", "game pod changed before capture start was confirmed")
 		}
-		if r.RestrictedWorkloads || gs.Spec.Capture.NodeDiagnostic || pod.Annotations[workloadSecurityLabel] == "restricted" {
+		if r.RestrictedWorkloads || gs.Spec.Capture.NodeDiagnostic || pod.Annotations[workloadSecurityLabel] != "" {
 			return r.fail(ctx, &nc, "capture backend changed after authorization")
 		}
 
@@ -566,7 +571,7 @@ func (r *NetworkCaptureReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if !owned || pod.Annotations[workloadSecurityLabel] == "restricted" {
+		if !owned || pod.Annotations[workloadSecurityLabel] != "" {
 			return r.completeRequestedStop(ctx, &nc)
 		}
 
@@ -1299,7 +1304,7 @@ func (r *NetworkCaptureReconciler) checkCaptureStart(ctx context.Context, nc *ga
 		if err != nil || pod.Spec.NodeName != nc.Annotations[nodeCaptureNodeAnnotation] || id != nc.Annotations[nodeCaptureContainerAnnotation] {
 			return captureChanged(nc)
 		}
-	} else if r.RestrictedWorkloads || pod.Annotations[workloadSecurityLabel] == "restricted" {
+	} else if r.RestrictedWorkloads || pod.Annotations[workloadSecurityLabel] != "" {
 		return captureChanged(nc)
 	}
 	return r.checkCaptureCurrent(ctx, nc)

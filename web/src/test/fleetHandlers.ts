@@ -44,7 +44,7 @@ function pickerOptions({versions, customVersion}: GameTemplate["spec"]) {
   const ranges = (values: NonNullable<typeof customVersion>["images"]) =>
     values.map(({below, image, runtimeTag}) => ({below, runtimeTag: runtimeTag ?? imageTag(image ?? "")}));
   return {
-    versions: versions?.map(({id,displayName,loader,default: primary})=>({id,displayName,loader,default:primary})),
+    versions: versions?.map(({id,displayName,loader,gameVersion,default: primary})=>({id,displayName,loader,gameVersion,default:primary})),
     customVersion: customVersion && {
       displayName:customVersion.displayName, placeholder:customVersion.placeholder, pattern:customVersion.pattern,
       selectionOnly:true,
@@ -204,6 +204,11 @@ export const fleetHandlers = [
           recovery:["backups.create","schedules.create","restores.applyExisting"],canConsole: true, canDelete: true, isOwner: false, isCollaborator: false } };
       });
       return HttpResponse.json({ items, scopes, partial: false, issues: [], totalReturned: items.length });
+    }
+    // e2e affordance: createServer.spec.ts needs a cluster without any game
+    // template, answered completely or with another cluster left out.
+    if (kind === "placements" && cookies.e2e_no_templates) {
+      return HttpResponse.json({ items: [], scopes: [{ cluster: "local", namespace: "gameplane-games" }], partial: cookies.e2e_no_templates === "partial", issues: [], totalReturned: 0 });
     }
     if (kind === "placements") {
       const namespacesResponse = await fixture(request, scoped("/namespaces"));

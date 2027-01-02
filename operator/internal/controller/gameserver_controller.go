@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/recorder"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	gameplanev1alpha1 "github.com/GameplanePanel/gameplane/operator/api/v1alpha1"
 )
@@ -68,10 +69,10 @@ type GameServerReconciler struct {
 	// OD-7). Empty disables key sharing and disallows root overrides (fail
 	// closed).
 	ControlPlaneNamespace string
-	// DNSEnabled turns on DNSRecordSet publication for game servers (spec
-	// 046). When false the reconciler builds no record sets and does not
-	// watch DNSRecordSet objects, so the CRD may be absent.
-	DNSEnabled bool
+	// Addons tells which add-ons are installed (spec 058). While the DNS
+	// add-on is, the reconciler publishes DNSRecordSets for game servers (spec
+	// 046). Without a reader no add-on is, and DNSRecordSets are not watched.
+	Addons AddonReader
 
 	Scheme *runtime.Scheme
 
@@ -255,11 +256,16 @@ type GameServerReconciler struct {
 	CaptureEnabled bool
 
 	// RestrictedWorkloads applies the opt-in PSA-compatible game profile.
-	RestrictedWorkloads         bool
+	RestrictedWorkloads bool
+	// AllowImageDefaultUser relaxes RestrictedWorkloads for a server whose
+	// template and overrides set no run-as user: it runs as the image's own
+	// default user instead of being refused.
+	AllowImageDefaultUser       bool
 	GameWorkloadPolicy          *GameWorkloadPolicy
 	AuxiliaryWorkerPool         *AuxiliaryWorkerPool
 	AgentTokenExpirationSeconds int64
-	DiagnosticsNamespace        string
+	// NodeDiagnostics: see NetworkCaptureReconciler.
+	NodeDiagnostics func() NodeDiagnostics
 
 	// CaptureSidecarImage is the container image for the network capture sidecar
 	// injected when capture is enabled on a GameServer. Set from the
@@ -472,10 +478,8 @@ func (r *GameServerReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// touching any children: invalid config must fail loudly (mirroring
 	// the missing-template path) instead of materializing a pod that
 	// silently ignores what the user asked for.
-	if r.RestrictedWorkloads {
-		if err := validateRestrictedSecurity(resolveGameSecurity(&tmpl, &gs)); err != nil {
-			return ctrl.Result{}, r.setRestrictedSecurityRefused(ctx, &gs, &tmpl, err.Error())
-		}
+	if err := r.validateWorkloadIdentity(resolveGameSecurity(&tmpl, &gs)); err != nil {
+		return ctrl.Result{}, r.setRestrictedSecurityRefused(ctx, &gs, &tmpl, err.Error())
 	}
 	if err := r.GameWorkloadPolicy.validate(&gs, &tmpl); err != nil {
 		return r.reconcileRejectedGameWorkload(ctx, &gs, &tmpl, err)
@@ -856,11 +860,16 @@ func (r *GameServerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&gameplanev1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(mapBackupToGameServer),
 			builder.WithPredicates(gameServerBackupEvents())).
 		Watches(&gameplanev1alpha1.GameTemplate{}, handler.EnqueueRequestsFromMapFunc(r.mapTemplateToGameServers),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			// The verified module origin arrives as an annotation.
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.mapSecuritySettingsToGameServers))
-	// The DNSRecordSet CRD may be absent, so it is only watched when DNS is on.
-	if r.DNSEnabled {
-		b = b.Owns(&gameplanev1alpha1.DNSRecordSet{})
+	if r.Addons.Reader != nil {
+		changes := make(chan event.GenericEvent)
+		if err := mgr.Add(r.Addons.notifier(changes)); err != nil {
+			return fmt.Errorf("follow add-on changes: %w", err)
+		}
+		b = b.Owns(&gameplanev1alpha1.DNSRecordSet{}).
+			WatchesRawSource(source.Channel(changes, handler.EnqueueRequestsFromMapFunc(r.mapAddonsToGameServers)))
 	}
 	return b.Complete(r)
 }
@@ -899,6 +908,21 @@ func (r *GameServerReconciler) mapTemplateToGameServers(ctx context.Context, obj
 		if gs.Spec.TemplateRef.Name == obj.GetName() {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(gs)})
 		}
+	}
+	return requests
+}
+
+// mapAddonsToGameServers wakes every server when an add-on appears or goes,
+// because what a server publishes depends on it.
+func (r *GameServerReconciler) mapAddonsToGameServers(ctx context.Context, _ client.Object) []reconcile.Request {
+	var servers gameplanev1alpha1.GameServerList
+	if err := r.List(ctx, &servers); err != nil {
+		log.FromContext(ctx).Error(err, "list servers for an add-on change")
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(servers.Items))
+	for i := range servers.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&servers.Items[i])})
 	}
 	return requests
 }
@@ -2237,13 +2261,21 @@ func (r *GameServerReconciler) reconcileStatefulSet(
 		// below overwrites it.
 		// A change of workload profile (restricted mode on or off) replaces the
 		// pods anyway, so it also takes the desired security values.
-		profileChange := ss.ResourceVersion != "" &&
-			r.RestrictedWorkloads != (ss.Spec.Template.Annotations[workloadSecurityLabel] == "restricted")
+		priorProfile := ss.Spec.Template.Annotations[workloadSecurityLabel]
+		profileChange := ss.ResourceVersion != "" && r.workloadModeChanged(priorProfile)
 		securityRefresh := ss.ResourceVersion == "" || profileChange ||
 			(ss.Spec.Replicas != nil && *ss.Spec.Replicas == 0 && actualReplicas > 0)
 		priorTemplate := ss.Spec.Template.Spec.DeepCopy()
 		priorSecurityApplied := ss.Spec.Template.Annotations[securityAppliedAnnotation]
 		desiredSecurity := resolveGameSecurity(tmpl, gs)
+		// An override can move a server between the Restricted and the
+		// image-default profile. Like the other security parts, a running
+		// workload keeps the profile it was started with.
+		profile, profileSecurity := r.workloadProfile(desiredSecurity), desiredSecurity
+		if !securityRefresh {
+			profile = priorProfile
+			profileSecurity = runningGameSecurity(desiredSecurity, priorTemplate)
+		}
 		// Pod-level filesystem group and change policy the pod spec renders with.
 		// A kept template renders from what it already carries, which may predate
 		// the feature (no policy set).
@@ -2448,21 +2480,21 @@ func (r *GameServerReconciler) reconcileStatefulSet(
 		} else {
 			ss.Spec.Template.Spec.TerminationGracePeriodSeconds = priorTemplate.TerminationGracePeriodSeconds
 		}
-		if r.RestrictedWorkloads && ss.Spec.Template.Spec.SecurityContext == nil {
+		if profile == workloadProfileRestricted && ss.Spec.Template.Spec.SecurityContext == nil {
 			// Restricted mode requires a pod security context (applyWorkloadSecurity
 			// sets its restricted fields on it). Validation refuses a restricted
 			// server without an fsGroup; this keeps the write from dereferencing nil.
 			ss.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{}
 		}
-		if r.RestrictedWorkloads {
+		if profile != "" {
 			if ss.Spec.Template.Annotations == nil {
 				ss.Spec.Template.Annotations = map[string]string{}
 			}
-			ss.Spec.Template.Annotations[workloadSecurityLabel] = "restricted"
+			ss.Spec.Template.Annotations[workloadSecurityLabel] = profile
 		} else {
 			delete(ss.Spec.Template.Annotations, workloadSecurityLabel)
 		}
-		applyWorkloadSecurityResolved(&ss.Spec.Template.Spec, resolveGameSecurity(tmpl, gs), r.RestrictedWorkloads, r.AgentTokenExpirationSeconds)
+		applyWorkloadSecurityResolved(&ss.Spec.Template.Spec, profileSecurity, profile == workloadProfileRestricted, r.AgentTokenExpirationSeconds)
 		if !securityRefresh {
 			// A running workload keeps the game container and config-init
 			// security it was started with. applyWorkloadSecurity above derives
@@ -2780,8 +2812,8 @@ func (r *GameServerReconciler) reconcileCapture(ctx context.Context, gs *gamepla
 		return nil
 	}
 
-	if r.RestrictedWorkloads || pod.Annotations[workloadSecurityLabel] == "restricted" || (gs.Spec.Capture != nil && gs.Spec.Capture.NodeDiagnostic) {
-		gs.Status.Capture.Ready = r.DiagnosticsNamespace != "" && gs.Spec.Capture.NodeDiagnostic && pod.Status.Phase == corev1.PodRunning
+	if r.RestrictedWorkloads || pod.Annotations[workloadSecurityLabel] != "" || (gs.Spec.Capture != nil && gs.Spec.Capture.NodeDiagnostic) {
+		gs.Status.Capture.Ready = r.nodeDiagnostics().Namespace != "" && gs.Spec.Capture.NodeDiagnostic && pod.Status.Phase == corev1.PodRunning
 		return r.patchCaptureStatus(ctx, gs, base)
 	}
 	if !hasCaptureEphemeralContainer(&pod) {
@@ -2939,6 +2971,14 @@ func buildConfigInitContainerResolved(image string, tmpl *gameplanev1alpha1.Game
 	// a path holding a single quote must stay one word, never end the quoting.
 	dest := shellSingleQuote(mountPath + "/")
 	cpCmd := "cp -RL " + configFilesStagingPath + "/* " + dest
+	findTargets := "./*"
+	if hasDotConfigFile(tmpl) {
+		// The plain glob skips dot entries, and a literal glob fails when nothing
+		// visible is staged, so the visible entries are copied only when present.
+		cpCmd = "if [ -n \"$(ls " + configFilesStagingPath + ")\" ]; then cp -RL " + configFilesStagingPath + "/* " + dest + " || exit 1; fi; " +
+			"for p in " + configFilesStagingPath + "/.[!.]*; do [ -e \"$p\" ] || continue; cp -RL \"$p\" " + dest + " || exit 1; done"
+		findTargets = "./* ./.[!.]*"
+	}
 	var security *corev1.SecurityContext
 
 	// Newly created files must inherit the declared shared group even on
@@ -2951,7 +2991,7 @@ func buildConfigInitContainerResolved(image string, tmpl *gameplanev1alpha1.Game
 		// root-owned, shared-group-writable file, but cannot chmod that file.
 		// Inspect the current group/mode before mutating so repeat starts and
 		// profile upgrades do not require ownership of already-correct files.
-		cpCmd += fmt.Sprintf(" && cd %s && find ./* -follow \\( -type f -o -type d \\) | while IFS= read -r p; do dest=%s\"$p\"; group=$(stat -c %%g \"$dest\") || exit 1; [ \"$group\" = %d ] || chgrp %d \"$dest\" || exit 1; mode=$(stat -c %%a \"$dest\") || exit 1; [ $((0$mode & 0020)) -ne 0 ] || chmod g+w \"$dest\" || exit 1; done", configFilesStagingPath, dest, group, group)
+		cpCmd += fmt.Sprintf(" && cd %s && find %s -follow \\( -type f -o -type d \\) | while IFS= read -r p; do dest=%s\"$p\"; group=$(stat -c %%g \"$dest\") || exit 1; [ \"$group\" = %d ] || chgrp %d \"$dest\" || exit 1; mode=$(stat -c %%a \"$dest\") || exit 1; [ $((0$mode & 0020)) -ne 0 ] || chmod g+w \"$dest\" || exit 1; done", configFilesStagingPath, findTargets, dest, group, group)
 	}
 
 	return corev1.Container{
@@ -2968,6 +3008,17 @@ func buildConfigInitContainerResolved(image string, tmpl *gameplanev1alpha1.Game
 			{Name: "data", MountPath: mountPath},
 		},
 	}
+}
+
+// hasDotConfigFile reports whether a configFiles path starts with a dot, so the
+// staged entry is one the plain * glob would skip.
+func hasDotConfigFile(tmpl *gameplanev1alpha1.GameTemplate) bool {
+	for _, cf := range tmpl.Spec.ConfigFiles {
+		if strings.HasPrefix(cf.Path, ".") {
+			return true
+		}
+	}
+	return false
 }
 
 // shellSingleQuote returns s as one single-quoted POSIX shell word. A single

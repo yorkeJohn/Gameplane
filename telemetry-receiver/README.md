@@ -6,7 +6,7 @@ JSON report once a day while the admin's telemetry switches are on. There
 are two tiers:
 
 ```json
-{ "version": "0.6.5", "servers": 3, "templates": 7 }
+{ "version": "0.7.1", "servers": 3, "templates": 7 }
 ```
 
 The basic tier is that and nothing else. The extended tier adds an `ext`
@@ -38,12 +38,7 @@ everything else.
 
 ## Behavior
 
-| Route | Method | Response |
-|---|---|---|
-| `/ingest` | POST | `204` accepted (also a same-day duplicate) · `400` malformed or invalid · `401` bad or missing token (when `AUTH_TOKEN` is set) · `403` `bad_signature`, `stale` or `replay` · `409` `id_claimed` · `413` body over 16 KiB · `428` `pow_required`, `pow_invalid` or `pow_claim` · `429` per-source daily limit · `503` `pow_busy` |
-| `/v1/summary` | GET | `200` five headline counts · `404` unless `PUBLIC_SUMMARY=true` · `429` rate limit |
-| `/v1/challenge` | GET | `200` a proof-of-work challenge · `404` unless `INGEST_POW=true` or a new-install claim is pending for the source · `429` rate limit |
-| `/healthz` | GET | `200 ok` |
+The routes and their status codes are listed in [specs.md](specs.md#public-listener-listen_addr).
 
 Extended reports must carry a valid `Gameplane-Telemetry-Signature`. The
 receiver binds each install ID to the first key that uses it and refuses a
@@ -94,7 +89,7 @@ version that doesn't report it count as other.
 On the dashboard listener, Bearer token required:
 
 ```
-gameplane_telemetry_reports_total{version="0.6.5"}  # reports by reported version
+gameplane_telemetry_reports_total{version="0.7.1"}  # reports by reported version
 gameplane_telemetry_servers                         # histogram of GameServer counts
 gameplane_telemetry_templates                       # histogram of GameTemplate counts
 gameplane_telemetry_duplicates_total                # same-day repeat extended reports
@@ -147,12 +142,13 @@ proof-of-work helpers; standard library only).
 
 ## Run via the Helm chart
 
-Set `api.telemetry.receiver.enabled=true` and the chart deploys the
-receiver next to the API and points the API's `--telemetry-endpoint` at
-it automatically (unless `api.telemetry.endpoint` is set to an external
-URL). Aggregates go to a PVC at `/data`; the receiver runs one replica.
-Set `api.telemetry.receiver.dashboard.tokenSecretRef.name` to enable the
-dashboard. Proof-of-work is `api.telemetry.receiver.ingestPow.*`. See
+Install the `gameplane-telemetry-receiver` add-on chart in the namespace of the main
+install (`helm install gameplane-telemetry-receiver
+oci://ghcr.io/gameplanepanel/charts/gameplane-telemetry-receiver -n <namespace>`).
+The API notices it within two minutes and reports to it (unless
+`api.telemetry.endpoint` is set to an external URL). Aggregates go to a PVC at `/data`; the receiver runs one replica.
+Set the add-on's `dashboard.tokenSecretRef.name` to enable the
+dashboard. Proof-of-work is `ingestPow.*`. See
 `docs/install.md`.
 
 ## Run standalone

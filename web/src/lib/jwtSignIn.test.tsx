@@ -149,6 +149,6 @@ describe("signOut", () => {
   it.each([204, 503])("goes to the login page after a %i", async (status) => {
     server.use(http.post("/auth/logout", () => new HttpResponse(null, { status })));
     await signOut();
-    expect(window.location.assign).toHaveBeenCalledWith("/login");
+    expect(window.location.assign).toHaveBeenCalledWith("/login?signed-out");
   });
 });
