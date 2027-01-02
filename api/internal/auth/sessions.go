@@ -313,6 +313,12 @@ func (s *SessionStore) Authenticate(next http.Handler) http.Handler {
 				return
 			}
 			if other {
+				// End the session, or its cookie would still work on a
+				// request without a token and on streams already open.
+				if _, err := s.db.DB.ExecContext(req.Context(), `DELETE FROM sessions WHERE token = ?`, u.browserDigest); err != nil {
+					httperr.WriteMessage(w, req, messages.New("server.generic.503", nil))
+					return
+				}
 				s.offerJWT(w, req)
 				httperr.WriteMessage(w, req, messages.New("server.common.unauthenticated", nil))
 				return

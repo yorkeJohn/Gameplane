@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 
@@ -34,6 +35,11 @@ var jwtSigningAlgs = []string{
 	oidc.PS256, oidc.PS384, oidc.PS512,
 	oidc.EdDSA,
 }
+
+// sessionVerifyTimeout limits how long a request that already has a session
+// waits for the proxy's signing keys. A key fetch itself may take much longer
+// and carries on for the next request.
+const sessionVerifyTimeout = 2 * time.Second
 
 var jwtHeaderName = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
@@ -164,6 +170,14 @@ func (j *JWT) verify(req *http.Request) (*oidc.IDToken, error) {
 	return tok, nil
 }
 
+// verifySoon is verify for requests that can go on without the answer, so an
+// unreachable JWKS URL must not hold them up.
+func (j *JWT) verifySoon(req *http.Request) (*oidc.IDToken, error) {
+	ctx, cancel := context.WithTimeout(req.Context(), sessionVerifyTimeout)
+	defer cancel()
+	return j.verify(req.WithContext(ctx))
+}
+
 // HandleSignIn serves POST /auth/jwt: it turns the proxy's token into a
 // browser session. 401 means the token cannot be used, 403 that the person is
 // known but not allowed in. Neither says why.
@@ -226,28 +240,29 @@ func (j *JWT) HandleSignIn(sessions *SessionStore) http.HandlerFunc {
 
 // otherPerson reports whether the proxy vouches for someone other than the
 // session's user, as when two people share a browser and only the proxy's
-// login changed. Call it only for sessions that a proxy token started: a
-// password or OIDC session was a deliberate choice, even when OIDC uses the
-// proxy's issuer. A missing or expired token is not a mismatch, because the
-// session has its own expiry and a long-lived stream keeps the headers it was
-// opened with.
+// login changed. An account without a link for the configured issuer never
+// matches, so replacing the issuer ends earlier sessions. Call it only for
+// sessions that a proxy token started: a password or OIDC session was a
+// deliberate choice, even when OIDC uses the proxy's issuer. A missing or
+// expired token is not a mismatch, because the session has its own expiry and a
+// long-lived stream keeps the headers it was opened with.
 func (j *JWT) otherPerson(req *http.Request, userID int64) (bool, error) {
 	if !j.presented(req) {
 		return false, nil
 	}
-	tok, err := j.verify(req)
+	tok, err := j.verifySoon(req)
 	if tok == nil {
 		slog.DebugContext(req.Context(), "jwt not usable for an existing session", "err", err)
 		return false, nil
 	}
-	var linked, same int
+	var same int
 	if err := j.signIn.db.DB.QueryRowContext(req.Context(),
-		`SELECT COUNT(*), COALESCE(SUM(CASE WHEN subject = ? THEN 1 ELSE 0 END), 0)
-		 FROM oidc_links WHERE user_id = ? AND issuer = ?`, tok.Subject, userID, j.issuer,
-	).Scan(&linked, &same); err != nil {
+		`SELECT COUNT(*) FROM oidc_links WHERE user_id = ? AND issuer = ? AND subject = ?`,
+		userID, j.issuer, tok.Subject,
+	).Scan(&same); err != nil {
 		return false, fmt.Errorf("match proxy identity: %w", err)
 	}
-	return linked > 0 && same == 0, nil
+	return same == 0, nil
 }
 
 // logoutRedirect returns the proxy's logout URL when a proxy token started the
@@ -262,7 +277,7 @@ func (s *SessionStore) logoutRedirect(req *http.Request, digest string) (string,
 	err := s.db.DB.QueryRowContext(req.Context(),
 		`SELECT sign_in_method FROM sessions WHERE token = ?`, digest).Scan(&method)
 	if errors.Is(err, sql.ErrNoRows) {
-		if tok, _ := s.jwt.verify(req); tok != nil {
+		if tok, _ := s.jwt.verifySoon(req); tok != nil {
 			method = JWTProviderName
 		}
 	} else if err != nil {

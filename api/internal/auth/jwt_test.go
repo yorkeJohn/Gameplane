@@ -210,10 +210,6 @@ func TestJWTSessionEndsForAnotherPerson(t *testing.T) {
 	ann := f.sign(f.claims("ann"))
 	session := jwtSessionCookie(t, f.signIn(ann))
 
-	rr, _ := f.me(f.sign(f.claims("bob")), session)
-	if rr.Code != http.StatusUnauthorized || rr.Header().Get(signInHeader) != "jwt" {
-		t.Fatalf("bob with ann's session: code=%d offer=%q, want 401 with the offer", rr.Code, rr.Header().Get(signInHeader))
-	}
 	// Streams outlive the token they were opened with.
 	expired := f.claims("ann")
 	expired.Expiry = jwt.NewNumericDate(time.Now().Add(-time.Minute))
@@ -221,6 +217,64 @@ func TestJWTSessionEndsForAnotherPerson(t *testing.T) {
 		if rr, _ := f.me(token, session); rr.Code != http.StatusOK {
 			t.Errorf("%s: code=%d, want 200", name, rr.Code)
 		}
+	}
+
+	rr, _ := f.me(f.sign(f.claims("bob")), session)
+	if rr.Code != http.StatusUnauthorized || rr.Header().Get(signInHeader) != "jwt" {
+		t.Fatalf("bob with ann's session: code=%d offer=%q, want 401 with the offer", rr.Code, rr.Header().Get(signInHeader))
+	}
+	// The cookie is dead now, also where no token contradicts it.
+	for name, token := range map[string]string{"same person": ann, "no token": ""} {
+		if rr, _ := f.me(token, session); rr.Code != http.StatusUnauthorized {
+			t.Errorf("%s after the mismatch: code=%d, want 401", name, rr.Code)
+		}
+	}
+}
+
+// Accounts are keyed by issuer, so after the configured issuer is replaced
+// nobody's old session matches the proxy's tokens.
+func TestJWTSessionEndsWhenTheIssuerChanges(t *testing.T) {
+	f := newJWTFixture(t, emailRules())
+	session := jwtSessionCookie(t, f.signIn(f.sign(f.claims("ann"))))
+	if _, err := f.store.DB.ExecContext(t.Context(), `UPDATE oidc_links SET issuer = 'https://old.example.com'`); err != nil {
+		t.Fatal(err)
+	}
+	rr, _ := f.me(f.sign(f.claims("bob")), session)
+	if rr.Code != http.StatusUnauthorized || rr.Header().Get(signInHeader) != "jwt" {
+		t.Fatalf("code=%d offer=%q, want 401 with the offer", rr.Code, rr.Header().Get(signInHeader))
+	}
+}
+
+// Every request of a session checks the token, so a JWKS URL that never
+// answers must not hold them up.
+func TestJWTUnreachableKeysDoNotBlockSessions(t *testing.T) {
+	f := newJWTFixture(t, emailRules())
+	token := f.sign(f.claims("ann"))
+	session := jwtSessionCookie(t, f.signIn(token))
+
+	hang := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-hang }))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(hang) })
+	restarted, err := NewJWT(t.Context(), JWTConfig{
+		Header: testJWTHeader, Issuer: f.idp.issuer(), Audience: "panel",
+		JWKSURL: srv.URL, LogoutURL: testJWTLogout, Policy: emailRules(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sessions.AttachJWT(restarted)
+
+	start := time.Now()
+	if rr, name := f.me(token, session); rr.Code != http.StatusOK || name != "ann@example.com" {
+		t.Fatalf("code=%d user=%q, want ann@example.com", rr.Code, name)
+	}
+	if rr := f.do(f.sessions.HandleLogout(), http.MethodPost, "/auth/logout", token); rr.Code != http.StatusNoContent {
+		t.Fatalf("logout code=%d, want 204", rr.Code)
+	}
+	// Two waits of sessionVerifyTimeout, far from the 30 seconds of a key fetch.
+	if took := time.Since(start); took > 15*time.Second {
+		t.Fatalf("took %s", took)
 	}
 }
 
